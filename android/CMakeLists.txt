@@ -57,6 +57,15 @@ else()
     message(STATUS "FreeType: 下载自 ${AINO_FREETYPE_URL} → ${FT_SOURCE_DIR}")
 endif()
 
+set(JY_CORE
+    ${AINO_ROOT}/src/net_common.cpp
+    ${AINO_ROOT}/src/proxy.cpp
+    ${AINO_ROOT}/src/cloud.cpp
+    ${AINO_ROOT}/src/cloud_auth.cpp
+    ${AINO_ROOT}/src/kazumi.cpp
+)
+list(APPEND AINO_APP_SOURCES ${JY_CORE})
+list(REMOVE_DUPLICATES AINO_APP_SOURCES)
 add_library(main SHARED
     ${AINO_APP_SOURCES}
     # FreeType 最小闭包：base 拼合层 + TT/CFF/SFNT/灰度光栅/PS 名称

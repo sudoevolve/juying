@@ -7,10 +7,33 @@
 #include <string>
 
 #include "platform.h"
+#include "text.h"
+
+namespace {
+int mock_mode = 0; // 0: disabled, 1: mikan fallback, 2: bilibili fallback
+}
 
 namespace jy {
-Resp http_get_text(const std::string&, int, const std::string&) {
+Resp http_get_text(const std::string& url, int, const std::string&) {
     Resp response;
+    if (mock_mode == 1 && url.find("mikanime.tv") != std::string::npos) {
+        response.status = 200;
+        response.body =
+            R"(<div class="sk-bangumi" data-dayofweek="0"><ul><li>)"
+            R"(<span data-src="/images/Bangumi/202604/257a9ec8.jpg?width=400&amp;height=400&amp;format=webp"></span>)"
+            R"(<div class="date-text">2026/12/05 更新</div>)"
+            R"(<a class="an-text" title="&#x8F7B;&#x677E;&#x718A;">&#x8F7B;&#x677E;&#x718A;</a></li></ul></div>)"
+            R"(<div class="sk-bangumi" data-dayofweek="1"><ul><li>)"
+            R"(<span data-src="/images/Bangumi/202604/test.jpg?format=webp"></span>)"
+            R"(<a class="an-text" title="&#x540D;&#x4FA6;&#x63A2;&#x67EF;&#x5357;">x</a></li></ul></div>)";
+        return response;
+    }
+    if (mock_mode == 2 && url.find("api.bilibili.com") != std::string::npos) {
+        response.status = 200;
+        response.body =
+            R"({"code":0,"result":[{"day_of_week":7,"episodes":[{"title":"周日番剧","cover":"http://i0.hdslb.com/a.jpg","pub_index":"第5话","pub_time":"20:00"}]}]})";
+        return response;
+    }
     response.err = "network disabled in parser regression test";
     return response;
 }
@@ -44,6 +67,31 @@ int main(int argc, char** argv) {
           "preserve movie metadata");
     const auto invalid = jy::parse_douban_collection("not json", "movie_latest", 0, 20, err);
     check(invalid.items.empty() && !err.empty(), "reject invalid page");
+
+    check(jy::html_unescape("&#x8F7B;&#x677E;&#x718A; &#65;&amp;&#x31;") == "轻松熊 A&1",
+          "decode hex and decimal HTML entities");
+    {
+        mock_mode = 1;
+        std::vector<jy::BangumiDay> cal;
+        const bool ok = jy::bangumi_fetch_calendar(cal, err);
+        check(ok && err.empty() && cal.size() == 7, "mikan fallback succeeds when api.bgm.tv fails");
+        check(cal[6].items.size() == 1 && cal[6].items[0].name == "轻松熊" &&
+              cal[6].items[0].pic == "https://mikanime.tv/images/Bangumi/202604/257a9ec8.jpg?width=400&height=400&format=jpg" &&
+              cal[6].items[0].year == "2026",
+              "mikan Sunday item decodes title, jpeg cover and year");
+        check(cal[0].items.size() == 1 && cal[0].items[0].name == "名侦探柯南",
+              "mikan Monday item maps to index 0");
+    }
+    {
+        mock_mode = 2;
+        std::vector<jy::BangumiDay> cal;
+        const bool ok = jy::bangumi_fetch_calendar(cal, err);
+        check(ok && err.empty() && cal.size() == 7 && cal[6].items.size() == 1 &&
+              cal[6].items[0].name == "周日番剧" && cal[6].items[0].pic == "https://i0.hdslb.com/a.jpg" &&
+              cal[6].items[0].badge == "第5话",
+              "bilibili fallback succeeds when both api.bgm.tv and mikan fail");
+    }
+    mock_mode = 0;
 
     for (int i = 1; i < argc; ++i) {
         std::ifstream file(argv[i], std::ios::binary);

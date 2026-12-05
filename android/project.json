@@ -11,6 +11,11 @@
     "src/feed.cpp",
     "src/douban.cpp",
     "src/stream.cpp",
+    "src/net_common.cpp",
+    "src/proxy.cpp",
+    "src/cloud.cpp",
+    "src/cloud_auth.cpp",
+    "src/kazumi.cpp",
     "src/net_android.cpp"
   ],
   "apk_name": "juying"

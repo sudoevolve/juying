@@ -1,381 +1,338 @@
-﻿// Android 平台实现：网络与图片解码走 JNI 桥（Java 侧 HttpURLConnection / BitmapFactory），
-// 播放在系统里挑一个能处理 m3u8 的应用。
+#include "platform.h"
 #include <android/native_activity.h>
 #include <jni.h>
-
-#include <string>
-#include <vector>
-
-#include "aino.hpp"
-#include "platform.h"
+#include <atomic>
+#include <algorithm>
+#include <charconv>
+#include <climits>
 #include "text.h"
-
 namespace jy {
+namespace http_detail {
+bool valid_request(const HttpReq&, std::string&);
+bool finish_headers(Resp&);
+bool cancelled();
+void set_cancel_action(std::function<void()>);
+void clear_cancel_action();
+}
 namespace {
-
-ANativeActivity* g_activity = nullptr;
-
-// 附加到 JVM 的临时作用域：工作线程用完立刻 detach，别把线程留在虚拟机里。
-struct JniScope {
+std::atomic<ANativeActivity*> activity{nullptr};
+struct JniCall {
+    ANativeActivity* owner = activity.load();
     JNIEnv* env = nullptr;
-    bool attached = false;
-
-    JniScope() {
-        if (!g_activity || !g_activity->vm) return;
-        JavaVM* vm = g_activity->vm;
-        if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK) return;
-        if (vm->AttachCurrentThread(&env, nullptr) == JNI_OK) attached = true;
+    jclass cls = nullptr;
+    bool attached = false, frame = false;
+    JniCall() {
+        if (!owner || !owner->vm) return;
+        if (owner->vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+            if (owner->vm->AttachCurrentThread(&env, nullptr) != JNI_OK) { env = nullptr; return; }
+            attached = true;
+        }
+        if (env->PushLocalFrame(24) < 0) return;
+        frame = true;
+        auto activity_cls = env->GetObjectClass(owner->clazz);
+        if (!activity_cls) return;
+        auto get_loader = env->GetMethodID(activity_cls, "getClassLoader", "()Ljava/lang/ClassLoader;");
+        if (!get_loader) return;
+        auto loader = env->CallObjectMethod(owner->clazz, get_loader);
+        if (!loader || env->ExceptionCheck()) return;
+        auto loader_cls = env->GetObjectClass(loader);
+        if (!loader_cls) return;
+        auto load = env->GetMethodID(loader_cls, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
+        if (!load) return;
+        auto name = env->NewStringUTF("dev.aino.bridge.AinoNet");
+        if (name) cls = static_cast<jclass>(env->CallObjectMethod(loader, load, name));
     }
-    ~JniScope() {
-        if (attached && g_activity && g_activity->vm) g_activity->vm->DetachCurrentThread();
+    ~JniCall() {
+        if (env && env->ExceptionCheck()) env->ExceptionClear();
+        if (frame) env->PopLocalFrame(nullptr);
+        if (attached) owner->vm->DetachCurrentThread();
     }
-    bool ok() const { return env != nullptr; }
+    bool ok() const { return env && cls && !env->ExceptionCheck(); }
+    jmethodID method(const char* name, const char* signature) {
+        return ok() ? env->GetStaticMethodID(cls, name, signature) : nullptr;
+    }
+    jstring text(const std::string& value) { // Java UTF-8 constructor handles supplementary characters.
+        auto bytes = env->NewByteArray(jsize(value.size()));
+        if (!bytes) return nullptr;
+        env->SetByteArrayRegion(bytes, 0, jsize(value.size()), reinterpret_cast<const jbyte*>(value.data()));
+        auto string_cls = env->FindClass("java/lang/String");
+        if (!string_cls) return nullptr;
+        auto init = env->GetMethodID(string_cls, "<init>", "([BLjava/lang/String;)V");
+        auto charset = env->NewStringUTF("UTF-8");
+        auto result = init && charset ? static_cast<jstring>(env->NewObject(string_cls, init, bytes, charset)) : nullptr;
+        env->DeleteLocalRef(bytes); env->DeleteLocalRef(string_cls); env->DeleteLocalRef(charset);
+        return result;
+    }
+    std::string string(jstring value) {
+        if (!value) return {};
+        auto string_cls = env->GetObjectClass(value);
+        auto get = env->GetMethodID(string_cls, "getBytes", "(Ljava/lang/String;)[B");
+        auto charset = env->NewStringUTF("UTF-8");
+        auto bytes = get && charset ? static_cast<jbyteArray>(env->CallObjectMethod(value, get, charset)) : nullptr;
+        std::string result;
+        if (bytes && ok()) {
+            const auto size = env->GetArrayLength(bytes);
+            result.resize(size_t(size));
+            env->GetByteArrayRegion(bytes, 0, size, reinterpret_cast<jbyte*>(result.data()));
+        }
+        env->DeleteLocalRef(bytes); env->DeleteLocalRef(charset); env->DeleteLocalRef(string_cls);
+        return result;
+    }
+    jobject request(const char* name, const char* signature, const std::string& url, int timeout, const std::string& ref) {
+        if (!is_safe_http_url(url) || (!ref.empty() && !is_safe_http_url(ref))) return nullptr;
+        auto mid = method(name, signature);
+        if (!mid) return nullptr;
+        auto a = text(url), b = text(ref);
+        return a && b && ok() ? env->CallStaticObjectMethod(cls, mid, a, jint(timeout), b) : nullptr;
+    }
 };
-
-// 原生线程里 FindClass 用的是系统类加载器，找不到应用自己的类；
-// 必须经 Activity 的 ClassLoader 走一遍（和 aino 的 IME 桥同一套做法）。
-jclass load_class(JNIEnv* env, const char* name) {
-    if (!env || !g_activity || !g_activity->clazz) return nullptr;
-    jclass activity_cls = env->GetObjectClass(g_activity->clazz);
-    if (!activity_cls) {
-        env->ExceptionClear();
-        return nullptr;
+bool context_action(const char* name, const std::string& url) {
+    if (!is_safe_http_url(url)) return false;
+    JniCall call;
+    auto mid = call.method(name, "(Landroid/content/Context;Ljava/lang/String;)Z");
+    if (!mid) return false;
+    auto value = call.text(url);
+    return value && call.ok() && call.env->CallStaticBooleanMethod(call.cls, mid, call.owner->clazz, value) == JNI_TRUE && call.ok();
+}
+} // namespace
+void platform_init(void* handle) { activity.store(static_cast<ANativeActivity*>(handle)); }
+Resp http_request(const HttpReq& req) {
+    Resp response;
+    response.final_url = req.url;
+    if (!http_detail::valid_request(req, response.err)) return response;
+    response.err = "Android HTTP bridge failed";
+    if (req.body.size() > INT_MAX || req.headers.size() > 32768) return response;
+    JniCall call;
+    auto mid = call.method("request", "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;[BIZZI)Ldev/aino/bridge/AinoNet$HttpResponse;");
+    if (!mid) return response;
+    auto* env = call.env;
+    auto strings = env->FindClass("java/lang/String");
+    auto pairs = strings ? env->NewObjectArray(jsize(req.headers.size() * 2), strings, nullptr) : nullptr;
+    if (!pairs) return response;
+    for (size_t i = 0; i < req.headers.size(); ++i) {
+        auto key = call.text(req.headers[i].first), value = call.text(req.headers[i].second);
+        if (!key || !value || !call.ok()) return response;
+        env->SetObjectArrayElement(pairs, jsize(i * 2), key); env->SetObjectArrayElement(pairs, jsize(i * 2 + 1), value);
+        env->DeleteLocalRef(key); env->DeleteLocalRef(value);
     }
-    jmethodID get_loader = env->GetMethodID(activity_cls, "getClassLoader", "()Ljava/lang/ClassLoader;");
-    env->DeleteLocalRef(activity_cls);
-    if (!get_loader) {
-        env->ExceptionClear();
-        return nullptr;
+    auto method = call.text(req.method), url = call.text(req.url);
+    auto body = env->NewByteArray(jsize(req.body.size()));
+    if (!method || !url || !body || !call.ok()) return response;
+    env->SetByteArrayRegion(body, 0, jsize(req.body.size()), reinterpret_cast<const jbyte*>(req.body.data()));
+    auto thread_cls = env->FindClass("java/lang/Thread");
+    auto current = thread_cls ? env->GetStaticMethodID(thread_cls, "currentThread", "()Ljava/lang/Thread;") : nullptr;
+    auto cancel = call.method("cancelRequest", "(Ljava/lang/Thread;)V");
+    if (!current || !cancel) return response;
+    struct CancelGuard {
+        JNIEnv* env;
+        jobject thread;
+        jclass cls;
+        ~CancelGuard() { http_detail::clear_cancel_action(); env->DeleteGlobalRef(thread); env->DeleteGlobalRef(cls); }
+    } guard{env, env->NewGlobalRef(env->CallStaticObjectMethod(thread_cls, current)), static_cast<jclass>(env->NewGlobalRef(call.cls))};
+    if (!guard.thread || !guard.cls || !call.ok()) return response;
+    auto* vm = call.owner->vm;
+    http_detail::set_cancel_action([vm, thread = guard.thread, cls = guard.cls, cancel] {
+        JNIEnv* jni = nullptr;
+        bool attached = vm->GetEnv(reinterpret_cast<void**>(&jni), JNI_VERSION_1_6) != JNI_OK;
+        if (attached && vm->AttachCurrentThread(&jni, nullptr) != JNI_OK) return;
+        jni->CallStaticVoidMethod(cls, cancel, thread);
+        if (jni->ExceptionCheck()) jni->ExceptionClear();
+        if (attached) vm->DetachCurrentThread();
+    });
+    auto result = env->CallStaticObjectMethod(call.cls, mid, method, url, pairs, body, jint(req.timeout_ms),
+        jboolean(req.follow_redirects), jboolean(req.decode_gzip), jint(std::min<size_t>(req.max_bytes, INT_MAX)));
+    if (!result || !call.ok()) return response;
+    auto cls = env->GetObjectClass(result);
+    if (!cls) return response;
+    auto status = env->GetFieldID(cls, "status", "I"), length = env->GetFieldID(cls, "contentLength", "J");
+    auto data_field = env->GetFieldID(cls, "body", "[B"), pairs_field = env->GetFieldID(cls, "headerPairs", "[Ljava/lang/String;");
+    if (!status || !length || !data_field || !pairs_field || !call.ok()) return response;
+    response.status = env->GetIntField(result, status); response.content_length = env->GetLongField(result, length);
+    auto field_string = [&](const char* name) {
+        auto field = env->GetFieldID(cls, name, "Ljava/lang/String;");
+        auto value = field ? static_cast<jstring>(env->GetObjectField(result, field)) : nullptr;
+        auto text = call.string(value); env->DeleteLocalRef(value); return text;
+    };
+    response.err = field_string("err"); response.final_url = field_string("finalUrl");
+    response.location = field_string("location"); response.content_type = field_string("contentType");
+    auto data = static_cast<jbyteArray>(env->GetObjectField(result, data_field));
+    auto headers = static_cast<jobjectArray>(env->GetObjectField(result, pairs_field));
+    if (data) {
+        const auto size = env->GetArrayLength(data);
+        if (size_t(size) > req.max_bytes) { response.err = "Response exceeds byte limit"; return response; }
+        response.body.resize(size_t(size));
+        env->GetByteArrayRegion(data, 0, size, reinterpret_cast<jbyte*>(response.body.data()));
     }
-    jobject loader = env->CallObjectMethod(g_activity->clazz, get_loader);
-    if (!loader) {
-        env->ExceptionClear();
-        return nullptr;
-    }
-    jclass loader_cls = env->GetObjectClass(loader);
-    jmethodID load = env->GetMethodID(loader_cls, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
-    env->DeleteLocalRef(loader_cls);
-    jclass result = nullptr;
-    if (load) {
-        jstring jname = env->NewStringUTF(name);
-        result = static_cast<jclass>(env->CallObjectMethod(loader, load, jname));
-        if (jname) env->DeleteLocalRef(jname);
-        if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-            result = nullptr;
+    if (headers) {
+        const auto size = env->GetArrayLength(headers);
+        if (size > 65536 || size % 2) { response.err = "Invalid response headers"; return response; }
+        for (jsize i = 0; i < size; i += 2) {
+            auto key = static_cast<jstring>(env->GetObjectArrayElement(headers, i)), value = static_cast<jstring>(env->GetObjectArrayElement(headers, i + 1));
+            response.headers.emplace_back(call.string(key), call.string(value));
+            env->DeleteLocalRef(key); env->DeleteLocalRef(value);
         }
-    } else {
-        env->ExceptionClear();
     }
-    env->DeleteLocalRef(loader);
-    return result;
+    if (!call.ok()) { response.err = "Android HTTP bridge failed"; response.body.clear(); }
+    else if (!http_detail::finish_headers(response)) response.body.clear();
+    return response;
 }
-
-jbyteArray call_bytes(JNIEnv* env, jclass cls, const char* method, const std::string& arg) {
-    jmethodID mid = env->GetStaticMethodID(cls, method, "(Ljava/lang/String;)[B");
-    if (!mid) {
-        env->ExceptionClear();
-        return nullptr;
+int http_stream(const HttpReq& req, const std::function<bool(const Resp&)>& on_headers,
+                const std::function<bool(const uint8_t*, size_t)>& on_chunk, std::string* err) {
+    if (err) err->clear();
+    auto fail = [&](int status, const std::string& message) { if (err) *err = message; return status; };
+    constexpr uint64_t block = 1u << 20;
+    auto number = [](std::string_view text, uint64_t& value) {
+        const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+        return !text.empty() && parsed.ec == std::errc() && parsed.ptr == text.data() + text.size();
+    };
+    auto replace = [](HeaderList& headers, const std::string& name, const std::string& value) {
+        headers.erase(std::remove_if(headers.begin(), headers.end(), [&](const auto& h) { return lower_ascii(h.first) == lower_ascii(name); }), headers.end());
+        if (!value.empty()) headers.emplace_back(name, value);
+    };
+    // Java transfers finite ranges so media never becomes one full-file byte[].
+    HttpReq part = req;
+    bool ranged = req.method == "GET" && !req.decode_gzip;
+    std::string range;
+    for (const auto& h : req.headers) if (lower_ascii(h.first) == "range") range = h.second;
+    uint64_t first = 0, last = UINT64_MAX, suffix = 0;
+    if (ranged && !range.empty()) {
+        auto text = std::string_view(range);
+        const auto dash = text.find('-', 6);
+        if (text.substr(0, 6) != "bytes=" || dash == text.npos) ranged = false;
+        else if (dash == 6) { if (!number(text.substr(7), suffix) || !suffix || suffix > block) ranged = false; }
+        else if (!number(text.substr(6, dash - 6), first) || (dash + 1 < text.size() && !number(text.substr(dash + 1), last)) || first > last) ranged = false;
     }
-    jstring jarg = env->NewStringUTF(arg.c_str());
-    auto* result = static_cast<jbyteArray>(env->CallStaticObjectMethod(cls, mid, jarg));
-    if (jarg) env->DeleteLocalRef(jarg);
-    if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        return nullptr;
+    if (ranged) {
+        part.max_bytes = size_t(std::min<uint64_t>(block, req.max_bytes));
+        if (!suffix) replace(part.headers, "Range", "bytes=" + std::to_string(first) + "-" + std::to_string(first + std::min(block - 1, last - first)));
+    } else part.max_bytes = std::min<size_t>(part.max_bytes, 32u << 20);
+    Resp response = http_request(part);
+    if (!response.err.empty()) return fail(response.status, response.err);
+    uint64_t start = 0, end = 0, total = 0;
+    auto content_range = [&](const Resp& r) {
+        const auto value = r.header("Content-Range"); const std::string_view text(value);
+        const auto dash = text.find('-'), slash = text.find('/');
+        return text.substr(0, 6) == "bytes " && dash != text.npos && slash != text.npos && dash < slash &&
+            number(text.substr(6, dash - 6), start) && number(text.substr(dash + 1, slash - dash - 1), end) &&
+            number(text.substr(slash + 1), total) && start <= end && end < total && r.body.size() == end - start + 1;
+    };
+    uint64_t wanted_end = 0, representation_size = 0;
+    bool continuation = ranged && response.status == 206;
+    if (continuation) {
+        if (!content_range(response) || (!suffix && start != first)) return fail(response.status, "Invalid Content-Range");
+        wanted_end = std::min(last, total - 1); representation_size = total;
+        if (wanted_end < end || wanted_end - start + 1 > req.max_bytes) return fail(response.status, "Response exceeds byte limit");
+        response.content_length = int64_t(wanted_end - start + 1);
+        replace(response.headers, "Content-Length", std::to_string(response.content_length));
+        replace(response.headers, "Content-Range", range.empty() ? "" : "bytes " + std::to_string(start) + "-" + std::to_string(wanted_end) + "/" + std::to_string(total));
+        if (range.empty()) response.status = 200;
     }
-    return result;
+    const int status = response.status;
+    std::string body = std::move(response.body), etag = response.header("ETag"), modified = response.header("Last-Modified");
+    if (on_headers && !on_headers(response)) return fail(status, "Request cancelled");
+    for (;;) {
+        for (size_t i = 0; i < body.size(); i += 65536)
+            if (http_detail::cancelled() || (on_chunk && !on_chunk(reinterpret_cast<const uint8_t*>(body.data()) + i, std::min<size_t>(65536, body.size() - i)))) return fail(status, "Request cancelled");
+        if (!continuation || end == wanted_end) return status;
+        first = end + 1;
+        replace(part.headers, "Range", "bytes=" + std::to_string(first) + "-" + std::to_string(first + std::min(block - 1, wanted_end - first)));
+        if (!etag.empty() || !modified.empty()) replace(part.headers, "If-Range", etag.empty() ? modified : etag);
+        response = http_request(part);
+        if (!response.err.empty()) return fail(status, response.err);
+        if (response.status != 206 || !content_range(response) || start != first || end > wanted_end || total != representation_size || (!etag.empty() && response.header("ETag") != etag)) return fail(status, "Media changed during transfer");
+        body = std::move(response.body);
+    }
 }
-
-std::string from_jbytes(JNIEnv* env, jbyteArray arr) {
-    if (!arr) return std::string();
-    const jsize n = env->GetArrayLength(arr);
-    std::string out(size_t(n), '\0');
-    if (n > 0) env->GetByteArrayRegion(arr, 0, n, reinterpret_cast<jbyte*>(out.data()));
-    return out;
-}
-
-}  // namespace
-
-void platform_init(void* handle) { g_activity = static_cast<ANativeActivity*>(handle); }
-
 Resp http_get_text(const std::string& url, int timeout_ms, const std::string& referer) {
-    Resp r;
-    JniScope jni;
-    if (!jni.ok()) {
-        r.err = "JNI 不可用";
-        return r;
+    Resp response;
+    response.err = "Android text bridge failed";
+    JniCall call;
+    auto result = call.request("getText", "(Ljava/lang/String;ILjava/lang/String;)Ldev/aino/bridge/AinoNet$TextResponse;", url, timeout_ms, referer);
+    if (!result || !call.ok()) return response;
+    auto* env = call.env;
+    auto cls = env->GetObjectClass(result);
+    if (!cls) return response;
+    auto status = env->GetFieldID(cls, "status", "I");
+    auto body = status ? env->GetFieldID(cls, "body", "[B") : nullptr;
+    auto error = body ? env->GetFieldID(cls, "error", "Ljava/lang/String;") : nullptr;
+    if (!error || !call.ok()) return response;
+    response.status = env->GetIntField(result, status);
+    auto bytes = static_cast<jbyteArray>(env->GetObjectField(result, body));
+    auto message = static_cast<jstring>(env->GetObjectField(result, error));
+    if (bytes) {
+        const auto size = env->GetArrayLength(bytes);
+        if (size > 128 * 1024 * 1024) return response;
+        response.body.resize(size_t(size));
+        env->GetByteArrayRegion(bytes, 0, size, reinterpret_cast<jbyte*>(response.body.data()));
     }
-    jclass cls = load_class(jni.env, "dev.aino.bridge.AinoNet");
-    if (!cls) {
-        r.err = "缺少网络桥 AinoNet";
-        return r;
+    if (message) {
+        const char* text = env->GetStringUTFChars(message, nullptr);
+        if (text) { response.err = text; env->ReleaseStringUTFChars(message, text); }
     }
-    JNIEnv* env = jni.env;
-    jmethodID get_text = env->GetStaticMethodID(cls, "getText",
-        "(Ljava/lang/String;ILjava/lang/String;)Ldev/aino/bridge/AinoNet$TextResponse;");
-    if (!get_text) {
-        env->ExceptionClear();
-        env->DeleteLocalRef(cls);
-        r.err = "网络桥 getText 接口不可用";
-        return r;
-    }
-    jstring jurl = env->NewStringUTF(url.c_str());
-    jstring jref = env->NewStringUTF(referer.c_str());
-    jobject result = env->CallStaticObjectMethod(cls, get_text, jurl, jint(timeout_ms), jref);
-    if (jurl) env->DeleteLocalRef(jurl);
-    if (jref) env->DeleteLocalRef(jref);
-    jni.env->DeleteLocalRef(cls);
-    if (env->ExceptionCheck() || !result) {
-        env->ExceptionClear();
-        if (result) env->DeleteLocalRef(result);
-        r.err = "网络桥调用失败";
-        return r;
-    }
-    jclass response_cls = env->GetObjectClass(result);
-    jfieldID status = env->GetFieldID(response_cls, "status", "I");
-    jfieldID body = env->GetFieldID(response_cls, "body", "[B");
-    jfieldID error = env->GetFieldID(response_cls, "error", "Ljava/lang/String;");
-    if (env->ExceptionCheck() || !status || !body || !error) {
-        env->ExceptionClear();
-        r.err = "网络桥响应接口不可用";
-    } else {
-        r.status = int(env->GetIntField(result, status));
-        auto arr = static_cast<jbyteArray>(env->GetObjectField(result, body));
-        r.body = from_jbytes(env, arr);
-        if (arr) env->DeleteLocalRef(arr);
-        auto message = static_cast<jstring>(env->GetObjectField(result, error));
-        if (message) {
-            const char* text = env->GetStringUTFChars(message, nullptr);
-            if (text) {
-                r.err = text;
-                env->ReleaseStringUTFChars(message, text);
-            }
-            env->DeleteLocalRef(message);
-        }
-        if (r.body.empty() && r.err.empty()) r.err = "空响应";
-    }
-    env->DeleteLocalRef(response_cls);
-    env->DeleteLocalRef(result);
-    return r;
+    if (!call.ok() || (response.body.empty() && response.err.empty())) response.err = "Empty/invalid bridge response";
+    return response;
 }
-
-// 两参数版本：下载海报时带 Referer（豆瓣图片没有 Referer 直接 403）
-jbyteArray call_bytes2(JNIEnv* env, jclass cls, const char* method, const std::string& a,
-                       const std::string& b) {
-    jmethodID mid = env->GetStaticMethodID(cls, method, "(Ljava/lang/String;Ljava/lang/String;)[B");
-    if (!mid) {
-        env->ExceptionClear();
-        return nullptr;
-    }
-    jstring ja = env->NewStringUTF(a.c_str());
-    jstring jb = env->NewStringUTF(b.c_str());
-    auto* result = static_cast<jbyteArray>(env->CallStaticObjectMethod(cls, mid, ja, jb));
-    if (ja) env->DeleteLocalRef(ja);
-    if (jb) env->DeleteLocalRef(jb);
-    if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        return nullptr;
-    }
-    return result;
-}
-
-bool http_get_bytes(const std::string& url, std::vector<uint8_t>& out, int,
-                    const std::string& referer) {
+bool http_get_bytes(const std::string& url, std::vector<uint8_t>& out, int timeout_ms, const std::string& referer) {
     out.clear();
-    JniScope jni;
-    if (!jni.ok()) return false;
-    jclass cls = load_class(jni.env, "dev.aino.bridge.AinoNet");
-    if (!cls) return false;
-    jbyteArray arr = referer.empty() ? call_bytes(jni.env, cls, "getBytes", url)
-                                     : call_bytes2(jni.env, cls, "getBytes", url, referer);
-    jni.env->DeleteLocalRef(cls);
-    if (!arr) return false;
-    const jsize n = jni.env->GetArrayLength(arr);
-    out.resize(size_t(n));
-    if (n > 0) jni.env->GetByteArrayRegion(arr, 0, n, reinterpret_cast<jbyte*>(out.data()));
-    jni.env->DeleteLocalRef(arr);
-    return !out.empty();
+    JniCall call;
+    auto bytes = static_cast<jbyteArray>(call.request("getBytes", "(Ljava/lang/String;ILjava/lang/String;)[B", url, timeout_ms, referer));
+    if (!bytes || !call.ok()) return false;
+    const auto size = call.env->GetArrayLength(bytes);
+    if (size <= 0 || size > 24 * 1024 * 1024) return false;
+    out.resize(size_t(size));
+    call.env->GetByteArrayRegion(bytes, 0, size, reinterpret_cast<jbyte*>(out.data()));
+    if (!call.ok()) { out.clear(); return false; }
+    return true;
 }
-
-int probe_url(const std::string& url, int, const std::string& referer) {
-    JniScope jni;
-    if (!jni.ok()) return 0;
-    jclass cls = load_class(jni.env, "dev.aino.bridge.AinoNet");
-    if (!cls) return 0;
-    // 优先两参版（带 Referer）；老 APK 里没有就退回一参版
-    jmethodID mid = jni.env->GetStaticMethodID(cls, "probe", "(Ljava/lang/String;Ljava/lang/String;)I");
-    jstring jurl = nullptr;
-    jstring jref = nullptr;
-    jint r = 0;
-    if (mid) {
-        jurl = jni.env->NewStringUTF(url.c_str());
-        jref = jni.env->NewStringUTF(referer.c_str());
-        r = jni.env->CallStaticIntMethod(cls, mid, jurl, jref);
-        if (jref) jni.env->DeleteLocalRef(jref);
-        if (jurl) jni.env->DeleteLocalRef(jurl);
-    } else {
-        jni.env->ExceptionClear();
-        mid = jni.env->GetStaticMethodID(cls, "probe", "(Ljava/lang/String;)I");
-        if (!mid) {
-            jni.env->ExceptionClear();
-            jni.env->DeleteLocalRef(cls);
-            return 0;
-        }
-        jurl = jni.env->NewStringUTF(url.c_str());
-        r = jni.env->CallStaticIntMethod(cls, mid, jurl);
-        if (jurl) jni.env->DeleteLocalRef(jurl);
-    }
-    jni.env->DeleteLocalRef(cls);
-    if (jni.env->ExceptionCheck()) {
-        jni.env->ExceptionClear();
-        return 0;
-    }
-    return int(r);
+static std::string fetch_prefix(const std::string& url, int timeout_ms, const std::string& referer) {
+    JniCall call;
+    auto bytes = static_cast<jbyteArray>(call.request("getPrefix", "(Ljava/lang/String;ILjava/lang/String;)[B", url, timeout_ms, referer));
+    if (!bytes || !call.ok()) return {};
+    const auto size = call.env->GetArrayLength(bytes);
+    if (size <= 0 || size > 4096) return {};
+    std::string prefix(size_t(size), '\0');
+    call.env->GetByteArrayRegion(bytes, 0, size, reinterpret_cast<jbyte*>(prefix.data()));
+    return call.ok() ? prefix : std::string();
 }
-
-bool url_reachable(const std::string& url, int, const std::string& referer) {
-    JniScope jni;
-    if (!jni.ok()) return false;
-    jclass cls = load_class(jni.env, "dev.aino.bridge.AinoNet");
-    if (!cls) return false;
-    jmethodID mid = jni.env->GetStaticMethodID(cls, "reachable", "(Ljava/lang/String;Ljava/lang/String;)Z");
-    if (!mid) {
-        jni.env->ExceptionClear();
-        jni.env->DeleteLocalRef(cls);
-        return false;
-    }
-    jstring ja = jni.env->NewStringUTF(url.c_str());
-    jstring jb = jni.env->NewStringUTF(referer.c_str());
-    const jboolean ok = jni.env->CallStaticBooleanMethod(cls, mid, ja, jb);
-    if (ja) jni.env->DeleteLocalRef(ja);
-    if (jb) jni.env->DeleteLocalRef(jb);
-    jni.env->DeleteLocalRef(cls);
-    if (jni.env->ExceptionCheck()) {
-        jni.env->ExceptionClear();
-        return false;
-    }
-    return ok == JNI_TRUE;
+int probe_url(const std::string& url, int timeout_ms, const std::string& referer) {
+    const std::string prefix = fetch_prefix(url, timeout_ms, referer);
+    return prefix.empty() ? 0 : classify_probe_bytes(prefix);
 }
-
+bool url_reachable(const std::string& url, int timeout_ms, const std::string& referer) { return !fetch_prefix(url, timeout_ms, referer).empty(); }
 bool decode_image(const std::vector<uint8_t>& bytes, int max_width, RawImage& out) {
-    if (bytes.empty()) return false;
-    JniScope jni;
-    if (!jni.ok()) return false;
-    jclass cls = load_class(jni.env, "dev.aino.bridge.AinoNet");
-    if (!cls) return false;
-    jmethodID mid = jni.env->GetStaticMethodID(cls, "decodeImage", "([BI)[I");
-    if (!mid) {
-        jni.env->ExceptionClear();
-        jni.env->DeleteLocalRef(cls);
-        return false;
+    out = {};
+    if (bytes.empty() || bytes.size() > 32u << 20) return false;
+    JniCall call;
+    auto mid = call.method("decodeImage", "([BI)[I");
+    if (!mid) return false;
+    auto input = call.env->NewByteArray(jsize(bytes.size()));
+    if (!input) return false;
+    call.env->SetByteArrayRegion(input, 0, jsize(bytes.size()), reinterpret_cast<const jbyte*>(bytes.data()));
+    auto pixels = static_cast<jintArray>(call.env->CallStaticObjectMethod(call.cls, mid, input, jint(max_width)));
+    if (!pixels || !call.ok()) return false;
+    const auto size = call.env->GetArrayLength(pixels);
+    if (size < 3) return false;
+    jint dimensions[2];
+    call.env->GetIntArrayRegion(pixels, 0, 2, dimensions);
+    const int w = dimensions[0], h = dimensions[1];
+    if (!call.ok() || !safe_image_size(w, h) || uint64_t(w) * h + 2 != uint64_t(size)) return false;
+    std::vector<jint> argb(size_t(size - 2));
+    call.env->GetIntArrayRegion(pixels, 2, size - 2, argb.data());
+    if (!call.ok()) return false;
+    out = {w, h, std::vector<uint8_t>(argb.size() * 4)};
+    for (size_t i = 0; i < argb.size(); ++i) {
+        out.rgba[i * 4] = uint8_t(argb[i] >> 16); out.rgba[i * 4 + 1] = uint8_t(argb[i] >> 8);
+        out.rgba[i * 4 + 2] = uint8_t(argb[i]); out.rgba[i * 4 + 3] = uint8_t(argb[i] >> 24);
     }
-    jbyteArray in = jni.env->NewByteArray(jsize(bytes.size()));
-    if (!in) {
-        jni.env->DeleteLocalRef(cls);
-        return false;
-    }
-    jni.env->SetByteArrayRegion(in, 0, jsize(bytes.size()), reinterpret_cast<const jbyte*>(bytes.data()));
-    auto* pixels = static_cast<jintArray>(
-        jni.env->CallStaticObjectMethod(cls, mid, in, jint(max_width > 0 ? max_width : 0)));
-    jni.env->DeleteLocalRef(in);
-    jni.env->DeleteLocalRef(cls);
-    if (jni.env->ExceptionCheck()) {
-        jni.env->ExceptionClear();
-        return false;
-    }
-    if (!pixels) return false;
-    const jsize n = jni.env->GetArrayLength(pixels);
-    if (n < 3) {
-        jni.env->DeleteLocalRef(pixels);
-        return false;
-    }
-    std::vector<jint> buf(static_cast<size_t>(n));
-    jni.env->GetIntArrayRegion(pixels, 0, n, buf.data());
-    jni.env->DeleteLocalRef(pixels);
-
-    const int w = int(buf[0]);
-    const int h = int(buf[1]);
-    if (w <= 0 || h <= 0 || size_t(w) * size_t(h) + 2u > buf.size()) return false;
-    out.w = w;
-    out.h = h;
-    out.rgba.resize(size_t(w) * size_t(h) * 4u);
-    for (size_t i = 0; i < size_t(w) * size_t(h); ++i) {
-        const jint argb = buf[i + 2];
-        out.rgba[i * 4 + 0] = uint8_t((argb >> 16) & 0xFF);
-        out.rgba[i * 4 + 1] = uint8_t((argb >> 8) & 0xFF);
-        out.rgba[i * 4 + 2] = uint8_t(argb & 0xFF);
-        out.rgba[i * 4 + 3] = uint8_t((argb >> 24) & 0xFF);
-    }
-    return out.ok();
+    return true;
 }
-
-namespace {
-
-bool call_context_action(const char* method, const std::string& url) {
-    JniScope jni;
-    if (!jni.ok()) return false;
-    jclass cls = load_class(jni.env, "dev.aino.bridge.AinoNet");
-    if (!cls) return false;
-    jmethodID mid = jni.env->GetStaticMethodID(
-        cls, method, "(Landroid/content/Context;Ljava/lang/String;)Z");
-    if (!mid) {
-        jni.env->ExceptionClear();
-        jni.env->DeleteLocalRef(cls);
-        return false;
-    }
-    jstring jurl = jni.env->NewStringUTF(url.c_str());
-    const jboolean ok = jni.env->CallStaticBooleanMethod(cls, mid, g_activity->clazz, jurl);
-    if (jurl) jni.env->DeleteLocalRef(jurl);
-    jni.env->DeleteLocalRef(cls);
-    if (jni.env->ExceptionCheck()) {
-        jni.env->ExceptionClear();
-        return false;
-    }
-    return ok == JNI_TRUE;
+std::string launch_player(const std::string& url, const std::string&, const std::string&, const std::string&) {
+    return context_action("openVideo", url) ? "系统播放器" : std::string();
 }
-
-}  // namespace
-
-std::string launch_player(const std::string& url, const std::string&, const std::string&) {
-    return call_context_action("openVideo", url) ? "系统播放器" : std::string();
-}
-
-bool open_external(const std::string& url) { return call_context_action("openUrl", url); }
-
+bool open_external(const std::string& url) { return context_action("openUrl", url); }
 std::string data_dir() {
-    if (g_activity && g_activity->internalDataPath) return std::string(g_activity->internalDataPath);
-    return "/data/local/tmp";
+    const auto* current = activity.load();
+    return current && current->internalDataPath ? current->internalDataPath : "/data/local/tmp";
 }
-
-std::string url_encode(const std::string& s) {
-    static const char* hex = "0123456789ABCDEF";
-    std::string out;
-    out.reserve(s.size() * 3);
-    for (unsigned char c : s) {
-        const bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-                          c == '-' || c == '_' || c == '.' || c == '~';
-        if (safe) {
-            out.push_back(char(c));
-        } else {
-            out.push_back('%');
-            out.push_back(hex[c >> 4]);
-            out.push_back(hex[c & 0x0F]);
-        }
-    }
-    return out;
-}
-
-bool set_clipboard(const std::string&) { return false; }
-
-bool window_enable_frameless() { return false; }
-bool window_is_frameless() { return false; }
-void window_set_drag_region(float, float, const std::vector<DragExcludeRect>&) {}
-void window_minimize() {}
-void window_toggle_maximize() {}
-bool window_is_maximized() { return false; }
-void window_close_native() {}
-std::string pick_ui_font(bool) { return std::string(); }
 std::string detect_player_label(const std::string&) { return "系统播放器"; }
-
-}  // namespace jy
+} // namespace jy

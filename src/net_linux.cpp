@@ -1,449 +1,383 @@
-﻿// Linux 平台实现：libcurl 取数、libjpeg/libpng 解码、xdg-open 拉起播放器。
-//
-// 为什么不用 aino 的 Image::load：它走 dlopen 的 gdk-pixbuf，很多纯 CLI 桌面
-// 环境没这个库；这里直接链 libjpeg/libpng，依赖更明确。
-#include <curl/curl.h>
-#include <iconv.h>
-#include <jpeglib.h>
-#include <png.h>
-
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
+#include "platform.h"
+#include "text.h"
 #include <algorithm>
-#include <cctype>
+#include <charconv>
+#include <chrono>
 #include <cerrno>
 #include <csetjmp>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <string>
-#include <vector>
-
-#include "platform.h"
-#include "text.h"
-
+#include <filesystem>
+#include <memory>
+#include <curl/curl.h>
+#include <jpeglib.h>
+#include <png.h>
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 namespace jy {
+namespace http_detail {
+bool valid_request(const HttpReq&, std::string&);
+void add_header(Resp&, std::string_view);
+bool finish_headers(Resp&);
+bool redirect_status(int);
+bool redirect_request(HttpReq&, const Resp&, std::string&);
+bool cancelled();
+}
 namespace {
-
-struct CurlGlobal {
-    CurlGlobal() { curl_global_init(CURL_GLOBAL_DEFAULT); }
-    ~CurlGlobal() { curl_global_cleanup(); }
+struct CurlThread {
+    CURL* handle = nullptr;
+    CURLM* multi = nullptr;
+    CurlThread() {
+        struct Global { Global() { curl_global_init(CURL_GLOBAL_DEFAULT); } ~Global() { curl_global_cleanup(); } };
+        static Global global;
+        handle = curl_easy_init();
+        multi = curl_multi_init();
+    }
+    ~CurlThread() { if (handle) curl_easy_cleanup(handle); if (multi) curl_multi_cleanup(multi); }
 };
-CurlGlobal& curl_global() {
-    static CurlGlobal g;
-    return g;
+struct Sink { std::vector<uint8_t>& body; size_t cap; bool is_probe; bool truncated = false; };
+size_t write_cb(char* data, size_t size, size_t count, void* user) {
+    auto& sink = *static_cast<Sink*>(user);
+    if (size && count > SIZE_MAX / size) return 0;
+    const size_t bytes = size * count, remaining = sink.cap - sink.body.size();
+    if (bytes > remaining) {
+        sink.truncated = true;
+        if (sink.is_probe) sink.body.insert(sink.body.end(), data, data + remaining);
+        return 0; // Prefix probes retain the cap even when the first chunk exceeds it.
+    }
+    sink.body.insert(sink.body.end(), data, data + bytes);
+    return bytes;
 }
-
-struct Sink {
-    std::vector<uint8_t>* out = nullptr;
-    size_t max_bytes = 0;
-    bool truncated = false;
-};
-
-size_t write_cb(char* ptr, size_t size, size_t nmemb, void* user) {
-    auto* s = static_cast<Sink*>(user);
-    const size_t n = size * nmemb;
-    if (s->max_bytes && s->out->size() + n > s->max_bytes) {
-        s->truncated = true;
-        return 0;   // 够了，主动中断
-    }
-    s->out->insert(s->out->end(), reinterpret_cast<uint8_t*>(ptr),
-                   reinterpret_cast<uint8_t*>(ptr) + n);
-    return n;
-}
-
-size_t header_cb(char*, size_t size, size_t nmemb, void*) { return size * nmemb; }
-
-struct FetchResult {
-    bool ok = false;
-    int status = 0;
-    std::string err;
-};
-
-FetchResult fetch(const std::string& url, std::vector<uint8_t>& body, int timeout_ms,
-                  const std::string& referer, const char* range, size_t max_bytes) {
-    curl_global();
-    FetchResult r;
-    CURL* h = curl_easy_init();
-    if (!h) {
-        r.err = "curl 初始化失败";
-        return r;
-    }
-    Sink sink;
-    sink.out = &body;
-    sink.max_bytes = max_bytes;
-
-    curl_slist* headers = nullptr;
-    headers = curl_slist_append(headers, "Accept: */*");
-    headers = curl_slist_append(headers, "Accept-Language: zh-CN,zh;q=0.9");
-    std::string ref;
-    if (!referer.empty()) {
-        ref = "Referer: " + referer;
-        headers = curl_slist_append(headers, ref.c_str());
-    }
-    std::string rng;
-    if (range && *range) {
-        rng = std::string("Range: ") + range;
-        headers = curl_slist_append(headers, rng.c_str());
-    }
-
+int fetch_progress(void*, curl_off_t, curl_off_t, curl_off_t, curl_off_t) { return http_detail::cancelled() ? 1 : 0; }
+Resp fetch(const std::string& url, std::vector<uint8_t>& bytes, int timeout, const std::string& ref, size_t cap, bool probe = false) {
+    bytes.clear();
+    Resp response;
+    if (http_detail::cancelled()) { response.err = "Request cancelled"; return response; }
+    if (!is_safe_http_url(url) || (!ref.empty() && !is_safe_http_url(ref))) { response.err = "Unsafe URL/Referer"; return response; }
+    thread_local CurlThread curl;
+    CURL* h = curl.handle;
+    if (!h) { response.err = "curl initialization failed"; return response; }
+    curl_easy_reset(h); // Resets options while retaining DNS, TLS and connection caches.
+    Sink sink{bytes, cap, probe};
+    curl_slist headers{const_cast<char*>("Accept-Language: zh-CN,zh;q=0.9"), nullptr};
+    curl_easy_setopt(h, CURLOPT_HTTPHEADER, &headers);
     curl_easy_setopt(h, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(h, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(h, CURLOPT_USERAGENT,
-                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-                     "Chrome/120.0.0.0 Safari/537.36");
+    curl_easy_setopt(h, CURLOPT_USERAGENT, "Mozilla/5.0 (X11; Linux x86_64) Chrome/120.0.0.0 Safari/537.36");
+    curl_easy_setopt(h, CURLOPT_REFERER, ref.empty() ? nullptr : ref.c_str());
+    curl_easy_setopt(h, CURLOPT_RANGE, probe ? "0-2047" : nullptr);
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(h, CURLOPT_MAXREDIRS, 5L);
-    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT_MS, long(std::max(3000, timeout_ms)));
-    curl_easy_setopt(h, CURLOPT_TIMEOUT_MS, long(std::max(3000, timeout_ms)));
+#if LIBCURL_VERSION_NUM >= 0x075500
+    curl_easy_setopt(h, CURLOPT_PROTOCOLS_STR, "http,https");
+    curl_easy_setopt(h, CURLOPT_REDIR_PROTOCOLS_STR, url.find(':') == 5 ? "https" : "http,https");
+#else
+    curl_easy_setopt(h, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+    curl_easy_setopt(h, CURLOPT_REDIR_PROTOCOLS, url.find(':') == 5 ? CURLPROTO_HTTPS : CURLPROTO_HTTP | CURLPROTO_HTTPS);
+#endif
+    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT_MS, long(std::max(1, timeout)));
+    curl_easy_setopt(h, CURLOPT_TIMEOUT_MS, long(std::max(1, timeout)));
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, "");   // 让它自己解 gzip/deflate
+    curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, "");
+    curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, fetch_progress);
     curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(h, CURLOPT_WRITEDATA, &sink);
-    curl_easy_setopt(h, CURLOPT_HEADERFUNCTION, header_cb);
-    // 采集站多是 http 跳 https，证书按系统 CA
-    curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 1L);
-    curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 2L);
-
-    const CURLcode rc = curl_easy_perform(h);
-    long code = 0;
-    curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
-    r.status = int(code);
-    if (rc == CURLE_OK || (rc == CURLE_WRITE_ERROR && sink.truncated)) {
-        r.ok = code >= 200 && code < 300;
-        if (!r.ok) r.err = "HTTP " + std::to_string(code);
-    } else {
-        r.err = curl_easy_strerror(rc);
-    }
-    curl_slist_free_all(headers);
-    curl_easy_cleanup(h);
-    return r;
+    const auto code = curl_easy_perform(h);
+    long status = 0;
+    curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &status);
+    response.status = int(status);
+    if (code != CURLE_OK && !(probe && sink.truncated && code == CURLE_WRITE_ERROR)) {
+        response.err = sink.truncated ? "Response exceeds byte limit" : curl_easy_strerror(code);
+        bytes.clear();
+    } else if (status < 200 || status >= 300) response.err = "HTTP " + std::to_string(status);
+    return response;
 }
-
-// GBK 页面转 UTF-8（采集站还有不少 GBK）。iconv 在 glibc 里，不用额外依赖。
-std::string to_utf8(const std::vector<uint8_t>& raw) {
-    std::string body(reinterpret_cast<const char*>(raw.data()), raw.size());
-    if (body.empty() || valid_utf8(body)) return body;
-    iconv_t cd = iconv_open("UTF-8", "GB18030");
-    if (cd == (iconv_t)-1) return body;
-    std::string out;
-    out.resize(body.size() * 2 + 16);
-    char* in_ptr = const_cast<char*>(body.data());
-    size_t in_left = body.size();
-    char* out_ptr = out.data();
-    size_t out_left = out.size();
-    while (in_left > 0) {
-        const size_t rc = iconv(cd, &in_ptr, &in_left, &out_ptr, &out_left);
-        if (rc == size_t(-1)) {
-            if (errno == E2BIG) {
-                const size_t used = out.size() - out_left;
-                out.resize(out.size() * 2);
-                out_ptr = out.data() + used;
-                out_left = out.size() - used;
-                continue;
-            }
-            // 非法字节：塞一个替换字符，跳过 1 字节继续
-            if (out_left < 3) {
-                const size_t used = out.size() - out_left;
-                out.resize(out.size() * 2);
-                out_ptr = out.data() + used;
-                out_left = out.size() - used;
-            }
-            *out_ptr++ = '?';
-            out_left -= 1;
-            ++in_ptr;
-            --in_left;
-        }
-    }
-    out.resize(out.size() - out_left);
-    iconv_close(cd);
-    return out;
-}
-
-void downscale(RawImage& img, int max_width) {
-    if (max_width <= 0 || img.w <= max_width) return;
-    const int nw = max_width;
-    const int nh = std::max(1, int(double(img.h) * nw / img.w));
-    std::vector<uint8_t> dst(size_t(nw) * size_t(nh) * 4u);
-    const double sx = double(img.w) / nw, sy = double(img.h) / nh;
-    for (int y = 0; y < nh; ++y) {
-        const int y0 = int(y * sy);
-        for (int x = 0; x < nw; ++x) {
-            const int x0 = int(x * sx);
-            const uint8_t* s = &img.rgba[(size_t(y0) * img.w + x0) * 4u];
-            uint8_t* d = &dst[(size_t(y) * nw + x) * 4u];
-            d[0] = s[0];
-            d[1] = s[1];
-            d[2] = s[2];
-            d[3] = s[3];
-        }
-    }
-    img.w = nw;
-    img.h = nh;
-    img.rgba.swap(dst);
-}
-
-struct JpegErr {
-    jpeg_error_mgr pub;
-    jmp_buf jump;
+struct StreamSink {
+    const HttpReq& req;
+    Resp response;
+    const std::function<bool(const Resp&)>& headers;
+    const std::function<bool(const uint8_t*, size_t)>& chunk;
+    size_t total = 0;
+    bool redirect = false;
+    bool headers_done = false;
 };
-
-void jpeg_fail(j_common_ptr cinfo) {
-    auto* e = reinterpret_cast<JpegErr*>(cinfo->err);
-    longjmp(e->jump, 1);
-}
-
-bool decode_jpeg(const std::vector<uint8_t>& bytes, RawImage& out) {
-    jpeg_decompress_struct cinfo{};
-    JpegErr err{};
-    cinfo.err = jpeg_std_error(&err.pub);
-    err.pub.error_exit = jpeg_fail;
-    if (setjmp(err.jump)) {
-        jpeg_destroy_decompress(&cinfo);
-        return false;
-    }
-    jpeg_create_decompress(&cinfo);
-    jpeg_mem_src(&cinfo, bytes.data(), static_cast<unsigned long>(bytes.size()));
-    jpeg_read_header(&cinfo, TRUE);
-    // libjpeg-turbo 支持直接吐 RGB（老 libjpeg 需要 JCS_RGB + 自己展开）
-    cinfo.out_color_space = JCS_RGB;
-    jpeg_start_decompress(&cinfo);
-    const int w = int(cinfo.output_width), h = int(cinfo.output_height);
-    if (w <= 0 || h <= 0) {
-        jpeg_destroy_decompress(&cinfo);
-        return false;
-    }
-    out.w = w;
-    out.h = h;
-    out.rgba.assign(size_t(w) * size_t(h) * 4u, 255);
-    std::vector<uint8_t> row(size_t(w) * 3u);
-    while (cinfo.output_scanline < cinfo.output_height) {
-        JSAMPROW p = row.data();
-        jpeg_read_scanlines(&cinfo, &p, 1);
-        const size_t y = cinfo.output_scanline - 1;
-        uint8_t* d = &out.rgba[y * size_t(w) * 4u];
-        for (int x = 0; x < w; ++x) {
-            d[size_t(x) * 4u + 0] = row[size_t(x) * 3u + 0];
-            d[size_t(x) * 4u + 1] = row[size_t(x) * 3u + 1];
-            d[size_t(x) * 4u + 2] = row[size_t(x) * 3u + 2];
+size_t stream_header(char* data, size_t size, size_t count, void* user) {
+    auto& s = *static_cast<StreamSink*>(user);
+    if (size && count > SIZE_MAX / size) return 0;
+    const size_t bytes = size * count;
+    const std::string_view line(data, bytes);
+    if (s.headers_done) return bytes; // HTTP trailers are not a second response/header callback.
+    if (line.substr(0, 5) == "HTTP/") {
+        s.response = {}; s.response.final_url = s.req.url;
+        const auto space = line.find(' ');
+        if (space == line.npos || std::from_chars(line.data() + space + 1, line.data() + line.size(), s.response.status).ec != std::errc()) {
+            s.response.err = "Invalid HTTP response"; return 0;
         }
+    } else if (line == "\r\n" || line == "\n") {
+        if (s.response.status < 200) return bytes;
+        if (!http_detail::finish_headers(s.response)) return 0;
+        s.headers_done = true;
+        if (s.req.follow_redirects && http_detail::redirect_status(s.response.status)) { s.redirect = true; return 0; }
+        if (s.headers && !s.headers(s.response)) { s.response.err = "Request cancelled"; return 0; }
+        if (s.req.method != "HEAD" && s.response.status != 204 && s.response.status != 304 &&
+            !(s.req.decode_gzip && !s.response.header("Content-Encoding").empty()) &&
+            s.response.content_length >= 0 && uint64_t(s.response.content_length) > s.req.max_bytes) {
+            s.response.err = "Response exceeds byte limit"; return 0;
+        }
+    } else http_detail::add_header(s.response, line);
+    return bytes;
+}
+size_t stream_write(char* data, size_t size, size_t count, void* user) {
+    auto& s = *static_cast<StreamSink*>(user);
+    if (size && count > SIZE_MAX / size) return 0;
+    const size_t bytes = size * count;
+    if (bytes > s.req.max_bytes - s.total) { s.response.err = "Response exceeds byte limit"; return 0; }
+    s.total += bytes;
+    if (http_detail::cancelled() || (s.chunk && !s.chunk(reinterpret_cast<const uint8_t*>(data), bytes))) { s.response.err = "Request cancelled"; return 0; }
+    return bytes;
+}
+Resp stream_request(HttpReq input, const std::function<bool(const Resp&)>& headers,
+                    const std::function<bool(const uint8_t*, size_t)>& chunk) {
+    Resp response;
+    response.final_url = input.url;
+    if (!http_detail::valid_request(input, response.err)) return response;
+    thread_local CurlThread curl;
+    if (!curl.handle || !curl.multi) { response.err = "curl initialization failed"; return response; }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(1, input.timeout_ms));
+    for (int redirects = 0; ; ++redirects) {
+        StreamSink sink{input, {}, headers, chunk};
+        sink.response.final_url = input.url;
+        const auto timeout = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (timeout <= 0 || http_detail::cancelled()) { sink.response.err = timeout <= 0 ? "Request deadline exceeded" : "Request cancelled"; return sink.response; }
+        CURL* h = curl.handle;
+        curl_easy_reset(h);
+        struct Headers { curl_slist* list = nullptr; ~Headers() { curl_slist_free_all(list); } } list;
+        HeaderList outgoing{{"Accept", "*/*"}, {"Accept-Language", "zh-CN,zh;q=0.9"},
+            {"User-Agent", "Mozilla/5.0 (X11; Linux x86_64) Chrome/120.0.0.0 Safari/537.36"}};
+        if (!input.decode_gzip) outgoing.emplace_back("Accept-Encoding", "identity");
+        for (const auto& pair : input.headers) {
+            outgoing.erase(std::remove_if(outgoing.begin(), outgoing.end(), [&](const auto& old) { return lower_ascii(old.first) == lower_ascii(pair.first); }), outgoing.end());
+            outgoing.push_back(pair);
+        }
+        for (const auto& pair : outgoing) {
+            auto* next = curl_slist_append(list.list, (pair.first + (pair.second.empty() ? ";" : ": " + pair.second)).c_str());
+            if (!next) { sink.response.err = "Header allocation failed"; return sink.response; }
+            list.list = next;
+        }
+        curl_easy_setopt(h, CURLOPT_URL, input.url.c_str());
+        curl_easy_setopt(h, CURLOPT_HTTPHEADER, list.list);
+        curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 0L);
+        curl_easy_setopt(h, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L);
+#if LIBCURL_VERSION_NUM >= 0x075500
+        curl_easy_setopt(h, CURLOPT_PROTOCOLS_STR, "http,https");
+#else
+        curl_easy_setopt(h, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+#endif
+        curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT_MS, long(timeout));
+        curl_easy_setopt(h, CURLOPT_TIMEOUT_MS, long(timeout));
+        curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
+        if (input.decode_gzip) curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, "");
+        else curl_easy_setopt(h, CURLOPT_HTTP_CONTENT_DECODING, 0L);
+        if (!input.body.empty() || input.method == "POST" || input.method == "PUT" || input.method == "PATCH") {
+            curl_easy_setopt(h, CURLOPT_POSTFIELDS, input.body.data());
+            curl_easy_setopt(h, CURLOPT_POSTFIELDSIZE_LARGE, curl_off_t(input.body.size()));
+        }
+        curl_easy_setopt(h, CURLOPT_CUSTOMREQUEST, input.method.c_str());
+        if (input.method == "HEAD") curl_easy_setopt(h, CURLOPT_NOBODY, 1L);
+        curl_easy_setopt(h, CURLOPT_HEADERFUNCTION, stream_header);
+        curl_easy_setopt(h, CURLOPT_HEADERDATA, &sink);
+        curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, stream_write);
+        curl_easy_setopt(h, CURLOPT_WRITEDATA, &sink);
+        CURLcode code = CURLE_OK;
+        CURLMcode multi = curl_multi_add_handle(curl.multi, h);
+        int running = 0;
+        if (multi == CURLM_OK) do {
+            multi = curl_multi_perform(curl.multi, &running);
+            if (http_detail::cancelled()) { sink.response.err = "Request cancelled"; break; }
+            if (running && multi == CURLM_OK) {
+#if LIBCURL_VERSION_NUM >= 0x074200
+                multi = curl_multi_poll(curl.multi, nullptr, 0, 20, nullptr);
+#else
+                multi = curl_multi_wait(curl.multi, nullptr, 0, 20, nullptr);
+#endif
+            }
+        } while (running && multi == CURLM_OK);
+        int queued = 0;
+        while (auto* message = curl_multi_info_read(curl.multi, &queued)) if (message->msg == CURLMSG_DONE) code = message->data.result;
+        curl_multi_remove_handle(curl.multi, h);
+        if (multi != CURLM_OK && sink.response.err.empty()) sink.response.err = "HTTP transport failed";
+        if (sink.redirect && sink.response.err.empty()) {
+            if (redirects >= 8) sink.response.err = "Too many redirects";
+            else if (http_detail::redirect_request(input, sink.response, sink.response.err)) continue;
+        } else if (code != CURLE_OK && sink.response.err.empty()) sink.response.err = curl_easy_strerror(code);
+        return sink.response;
     }
-    jpeg_finish_decompress(&cinfo);
-    jpeg_destroy_decompress(&cinfo);
+}
+struct JpegState {
+    jpeg_decompress_struct info{};
+    jpeg_error_mgr error{};
+    jmp_buf jump;
+    uint8_t* pixels = nullptr;
+    bool created = false;
+};
+void jpeg_fail(j_common_ptr info) { longjmp(static_cast<JpegState*>(info->client_data)->jump, 1); }
+bool jpeg_pixels(JpegState* s, const uint8_t* bytes, size_t size, int width) { // longjmp cannot skip destructors.
+    s->info.err = jpeg_std_error(&s->error);
+    s->error.error_exit = jpeg_fail;
+    s->info.client_data = s;
+    if (setjmp(s->jump)) {
+        if (s->created) jpeg_destroy_decompress(&s->info);
+        return false;
+    }
+    s->created = true;
+    jpeg_create_decompress(&s->info);
+    jpeg_mem_src(&s->info, bytes, static_cast<unsigned long>(size));
+    jpeg_read_header(&s->info, TRUE);
+    if (!safe_image_size(s->info.image_width, s->info.image_height)) { jpeg_destroy_decompress(&s->info); return false; }
+    s->info.scale_num = s->info.scale_denom = 1;
+    while (width > 0 && s->info.scale_denom < 8 && s->info.image_width / (s->info.scale_denom * 2) >= unsigned(width)) s->info.scale_denom *= 2;
+    s->info.out_color_space = JCS_RGB;
+    jpeg_start_decompress(&s->info);
+    const size_t w = s->info.output_width, h = s->info.output_height;
+    if (!safe_image_size(w, h)) { jpeg_destroy_decompress(&s->info); return false; }
+    s->pixels = static_cast<uint8_t*>(std::malloc(w * h * 4));
+    if (!s->pixels) { jpeg_destroy_decompress(&s->info); return false; }
+    JSAMPARRAY row = (*s->info.mem->alloc_sarray)(reinterpret_cast<j_common_ptr>(&s->info), JPOOL_IMAGE, JDIMENSION(w * 3), 1);
+    while (s->info.output_scanline < h) {
+        uint8_t* dst = s->pixels + size_t(s->info.output_scanline) * w * 4;
+        if (jpeg_read_scanlines(&s->info, row, 1) != 1) { jpeg_destroy_decompress(&s->info); return false; }
+        for (size_t x = 0; x < w; ++x) { std::memcpy(dst + x * 4, row[0] + x * 3, 3); dst[x * 4 + 3] = 255; }
+    }
+    jpeg_finish_decompress(&s->info);
+    jpeg_destroy_decompress(&s->info);
     return true;
 }
-
+bool decode_jpeg(const std::vector<uint8_t>& bytes, int width, RawImage& out) {
+    JpegState state;
+    const bool ok = jpeg_pixels(&state, bytes.data(), bytes.size(), width);
+    std::unique_ptr<uint8_t, decltype(&std::free)> pixels(state.pixels, &std::free);
+    if (!ok) return false;
+    out.w = int(state.info.output_width); out.h = int(state.info.output_height);
+    out.rgba.assign(pixels.get(), pixels.get() + size_t(out.w) * out.h * 4);
+    return true;
+}
 bool decode_png(const std::vector<uint8_t>& bytes, RawImage& out) {
-    png_image image;
-    std::memset(&image, 0, sizeof image);
+    png_image image{};
     image.version = PNG_IMAGE_VERSION;
-    if (!png_image_begin_read_from_memory(&image, bytes.data(), bytes.size())) return false;
+    if (!png_image_begin_read_from_memory(&image, bytes.data(), bytes.size())) { png_image_free(&image); return false; }
+    if (!safe_image_size(image.width, image.height)) { png_image_free(&image); return false; }
     image.format = PNG_FORMAT_RGBA;
-    out.w = int(image.width);
-    out.h = int(image.height);
-    out.rgba.resize(PNG_IMAGE_SIZE(image));
+    out.w = int(image.width); out.h = int(image.height);
+    out.rgba.resize(size_t(out.w) * out.h * 4);
     const bool ok = png_image_finish_read(&image, nullptr, out.rgba.data(), 0, nullptr) != 0;
     png_image_free(&image);
     return ok;
 }
-
-std::string find_exe(const char* name) {
-    const char* path = std::getenv("PATH");
-    if (!path) return std::string();
-    std::string p(path);
-    size_t pos = 0;
-    while (pos <= p.size()) {
-        const size_t e = p.find(':', pos);
-        const std::string dir = p.substr(pos, e == std::string::npos ? std::string::npos : e - pos);
-        if (!dir.empty()) {
-            const std::string full = dir + "/" + name;
-            if (access(full.c_str(), X_OK) == 0) return full;
-        }
-        if (e == std::string::npos) break;
-        pos = e + 1;
+std::string find_exe(const std::string& name) {
+    if (name.find('/') != name.npos) return access(name.c_str(), X_OK) == 0 ? name : std::string();
+    const char* environment = std::getenv("PATH");
+    const std::string path = environment ? environment : "";
+    for (size_t start = 0; start < path.size();) {
+        const auto end = path.find(':', start);
+        const auto candidate = path.substr(start, end == path.npos ? end : end - start) + "/" + name;
+        if (access(candidate.c_str(), X_OK) == 0) return candidate;
+        if (end == path.npos) break;
+        start = end + 1;
     }
-    return std::string();
+    return {};
 }
-
-void spawn(const std::vector<std::string>& args) {
-    if (args.empty()) return;
+std::string select_player(const std::string& custom) {
+    if (!custom.empty() && !find_exe(custom).empty()) return find_exe(custom);
+    for (const char* name : {"vlc", "mpv", "celluloid", "smplayer"}) if (auto exe = find_exe(name); !exe.empty()) return exe;
+    return {};
+}
+bool spawn(const std::vector<std::string>& args) {
     std::vector<char*> argv;
-    argv.reserve(args.size() + 1);
-    for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+    for (const auto& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
     argv.push_back(nullptr);
-    const pid_t pid = fork();
-    if (pid == 0) {
-        setsid();
-        execvp(argv[0], argv.data());
+    int pipefd[2];
+    if (pipe2(pipefd, O_CLOEXEC) != 0) return false;
+    const pid_t child = fork();
+    if (child == 0) {
+        close(pipefd[0]);
+        if (setsid() >= 0) {
+            const pid_t detached = fork();
+            if (detached > 0) _exit(0);
+            if (detached == 0) execvp(argv[0], argv.data());
+        }
+        const int error = errno;
+        (void)write(pipefd[1], &error, sizeof error);
         _exit(127);
     }
+    close(pipefd[1]);
+    int status = 0, error = 0;
+    if (child > 0) while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    ssize_t count;
+    do { count = read(pipefd[0], &error, sizeof error); } while (count < 0 && errno == EINTR);
+    close(pipefd[0]);
+    return child > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && count == 0;
 }
-
-}  // namespace
-
-Resp http_get_text(const std::string& url, int timeout_ms, const std::string& referer) {
-    Resp r;
-    std::vector<uint8_t> raw;
-    const FetchResult f = fetch(url, raw, timeout_ms, referer, nullptr, 32u << 20);
-    r.status = f.status;
-    if (!f.ok) {
-        r.err = f.err.empty() ? "连接失败" : f.err;
-        return r;
-    }
-    r.body = to_utf8(raw);
-    if (r.body.empty()) r.err = "空响应";
+} // namespace
+Resp http_request(const HttpReq& req) {
+    std::string body;
+    Resp r = stream_request(req, {}, [&](const uint8_t* data, size_t size) { body.append(reinterpret_cast<const char*>(data), size); return true; });
+    if (r.err.empty()) r.body = std::move(body);
     return r;
 }
-
-bool http_get_bytes(const std::string& url, std::vector<uint8_t>& out, int timeout_ms,
-                    const std::string& referer) {
-    out.clear();
-    const FetchResult f = fetch(url, out, timeout_ms, referer, nullptr, 24u << 20);
-    return f.ok && !out.empty();
+int http_stream(const HttpReq& req, const std::function<bool(const Resp&)>& on_headers,
+                const std::function<bool(const uint8_t*, size_t)>& on_chunk, std::string* err) {
+    const auto r = stream_request(req, on_headers, on_chunk);
+    if (err) *err = r.err;
+    return r.status;
 }
-
+Resp http_get_text(const std::string& url, int timeout_ms, const std::string& referer) {
+    std::vector<uint8_t> bytes;
+    Resp response = fetch(url, bytes, timeout_ms, referer, 32u << 20);
+    if (response.ok()) { response.body = decode_text_bytes(bytes); if (bytes.empty()) response.err = "Empty response"; }
+    return response;
+}
+bool http_get_bytes(const std::string& url, std::vector<uint8_t>& out, int timeout_ms, const std::string& referer) {
+    return fetch(url, out, timeout_ms, referer, 24u << 20).ok() && !out.empty();
+}
 int probe_url(const std::string& url, int timeout_ms, const std::string& referer) {
-    std::vector<uint8_t> body;
-    const FetchResult f = fetch(url, body, timeout_ms, referer, "bytes=0-2047", 4096);
-    if (!f.ok && f.status == 0) return 0;
-    if (f.status < 200 || f.status >= 400 || body.empty()) return 0;
-    std::string head(body.begin(), body.begin() + std::min<size_t>(body.size(), 512));
-    std::string low = head;
-    for (char& c : low) c = char(std::tolower(static_cast<unsigned char>(c)));
-    size_t i = 0;
-    while (i < head.size() && (head[i] == '\xEF' || head[i] == '\xBB' || head[i] == '\xBF' ||
-                               head[i] == '\r' || head[i] == '\n' || head[i] == ' '))
-        ++i;
-    if (head.compare(i, 7, "#EXTM3U") == 0) return 1;
-    if (low.find("#extinf") != std::string::npos) return 1;
-    if (head[0] == '<') return 2;
-    if (low.find("<head") != std::string::npos || low.find("<meta") != std::string::npos) return 2;
-    if (body.size() > 12 && std::memcmp(body.data() + 4, "ftyp", 4) == 0) return 1;
-    if (head.size() >= 3 && head.compare(0, 3, "FLV") == 0) return 1;
-    if (static_cast<unsigned char>(head[0]) == 0x47) return 1;
-    return 2;
+    std::vector<uint8_t> bytes;
+    return fetch(url, bytes, timeout_ms, referer, 4096, true).ok() ? classify_probe_bytes({reinterpret_cast<const char*>(bytes.data()), bytes.size()}) : 0;
 }
-
 bool url_reachable(const std::string& url, int timeout_ms, const std::string& referer) {
-    std::vector<uint8_t> body;
-    const FetchResult f = fetch(url, body, timeout_ms, referer, "bytes=0-1023", 2048);
-    return f.status >= 200 && f.status < 400 && !body.empty();
+    std::vector<uint8_t> bytes;
+    return fetch(url, bytes, timeout_ms, referer, 2048, true).ok() && !bytes.empty();
 }
-
 bool decode_image(const std::vector<uint8_t>& bytes, int max_width, RawImage& out) {
+    out = {};
     if (bytes.size() < 8) return false;
-    bool ok = false;
-    if (bytes[0] == 0xFF && bytes[1] == 0xD8) ok = decode_jpeg(bytes, out);
-    else if (bytes[0] == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G')
-        ok = decode_png(bytes, out);
-    if (!ok || !out.ok()) {
-        out = RawImage();
-        return false;
+    const bool ok = bytes[0] == 0xff && bytes[1] == 0xd8 ? decode_jpeg(bytes, max_width, out) :
+        bytes[0] == 0x89 && std::memcmp(bytes.data() + 1, "PNG", 3) == 0 && decode_png(bytes, out);
+    if (!ok || !out.ok()) { out = {}; return false; }
+    if (max_width > 0 && out.w > max_width) {
+        const int height = std::max(1, int(double(out.h) * max_width / out.w));
+        std::vector<uint8_t> pixels(size_t(max_width) * height * 4);
+        for (int y = 0; y < height; ++y) for (int x = 0; x < max_width; ++x)
+            std::memcpy(pixels.data() + (size_t(y) * max_width + x) * 4,
+                        out.rgba.data() + (size_t(y * out.h / height) * out.w + x * out.w / max_width) * 4, 4);
+        out = {max_width, height, std::move(pixels)};
     }
-    downscale(out, max_width);
-    return out.ok();
-}
-
-std::string launch_player(const std::string& url, const std::string& custom_player,
-                          const std::string& referer) {
-    struct Cand {
-        const char* exe;
-        const char* label;
-        const char* ref_flag;   // 为空表示不会带 Referer
-    };
-    static const Cand kCands[] = {
-        {"vlc", "VLC", "--http-referrer="},
-        {"mpv", "mpv", "--referrer="},
-        {"celluloid", "Celluloid", "--mpv-referrer="},
-        {"smplayer", "SMPlayer", nullptr},
-    };
-    std::string exe;
-    std::string label;
-    std::string flag;
-    if (!custom_player.empty() && access(custom_player.c_str(), X_OK) == 0) {
-        exe = custom_player;
-        label = "自定义播放器";
-    }
-    if (exe.empty()) {
-        for (const auto& c : kCands) {
-            const std::string p = find_exe(c.exe);
-            if (p.empty()) continue;
-            exe = p;
-            label = c.label;
-            if (c.ref_flag) flag = c.ref_flag;
-            break;
-        }
-    }
-    if (exe.empty()) {
-        spawn({"xdg-open", url});
-        return std::string();
-    }
-    std::vector<std::string> args{exe};
-    if (!referer.empty() && !flag.empty()) args.push_back(flag + referer);
-    args.push_back(url);
-    spawn(args);
-    return label;
-}
-
-bool open_external(const std::string& url) {
-    spawn({"xdg-open", url});
     return true;
 }
-
+std::string launch_player(const std::string& url, const std::string& custom, const std::string& referer, const std::string& subtitle) {
+    if (!is_safe_player_target(url) || (!referer.empty() && !is_safe_http_url(referer))) return {};
+    const auto exe = select_player(custom);
+    if (exe.empty()) { spawn({"xdg-open", url}); return {}; }
+    return spawn(player_arguments(exe, url, referer, subtitle)) ? player_label(exe) : std::string();
+}
+bool open_external(const std::string& url) { return is_safe_http_url(url) && spawn({"xdg-open", url}); }
+std::string detect_player_label(const std::string& custom) { return player_label(select_player(custom)); }
 std::string data_dir() {
-    std::string dir;
-    if (const char* xdg = std::getenv("XDG_DATA_HOME"); xdg && *xdg) dir = xdg;
-    else if (const char* home = std::getenv("HOME"); home && *home) dir = std::string(home) + "/.local/share";
-    else dir = "/tmp";
-    dir += "/JuYing";
-    // 递归建目录
-    std::string cur;
-    for (size_t i = 0; i <= dir.size(); ++i) {
-        if (i == dir.size() || dir[i] == '/') {
-            if (!cur.empty()) mkdir(cur.c_str(), 0755);
-        }
-        if (i < dir.size()) cur.push_back(dir[i]);
-    }
+    const char *xdg = std::getenv("XDG_DATA_HOME"), *home_dir = std::getenv("HOME");
+    const std::string dir = (xdg && *xdg ? std::string(xdg) : home_dir && *home_dir ? std::string(home_dir) + "/.local/share" : "/tmp") + "/JuYing";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
     return dir;
 }
-
-std::string url_encode(const std::string& s) {
-    static const char* hex = "0123456789ABCDEF";
-    std::string out;
-    out.reserve(s.size() * 3);
-    for (unsigned char c : s) {
-        const bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-                          c == '-' || c == '_' || c == '.' || c == '~';
-        if (safe) out.push_back(char(c));
-        else {
-            out.push_back('%');
-            out.push_back(hex[c >> 4]);
-            out.push_back(hex[c & 0x0F]);
-        }
-    }
-    return out;
-}
-
-void platform_init(void*) {}
-
-bool set_clipboard(const std::string&) { return false; }
-
-bool window_enable_frameless() { return false; }
-bool window_is_frameless() { return false; }
-void window_set_drag_region(float, float, const std::vector<DragExcludeRect>&) {}
-void window_minimize() {}
-void window_toggle_maximize() {}
-bool window_is_maximized() { return false; }
-void window_close_native() {}
-std::string pick_ui_font(bool) { return std::string(); }
-std::string detect_player_label(const std::string& custom_player) {
-    if (!custom_player.empty() && access(custom_player.c_str(), X_OK) == 0) return "外部播放器";
-    for (const char* name : {"vlc", "mpv", "celluloid", "smplayer"})
-        if (!find_exe(name).empty()) return name;
-    return std::string();
-}
-
-}  // namespace jy
+} // namespace jy

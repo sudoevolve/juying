@@ -62,6 +62,7 @@
 #include <cmath>
 #include <algorithm>
 #include <utility>
+#include <iterator>
 #include <string>
 #include <vector>
 #include <map>
@@ -1445,6 +1446,15 @@ struct Input {
      * @brief 本帧 UTF-8 文本提交；与键码分开，可能包含 Tab。
      */
     std::string text_input;     // 本帧输入的 UTF-8 文本（多行编辑可能包含 Tab）
+    // IME 范围编辑不能压成按键布尔值。提交与删除保留到达顺序，长度由输入法指定。
+    struct TextEdit {
+        enum Kind { Commit, DeleteSurrounding } kind = Commit;
+        std::string text;
+        int before = 0;
+        int after = 0;
+        bool code_points = false;
+    };
+    std::vector<TextEdit> text_edits;
     /**
      * @brief 查询当前 Shift 修饰键是否按住。
      * @return 当前 key_down 中对应修饰键的状态。
@@ -3485,7 +3495,7 @@ struct WindowConfig {
 
     // Android 软键盘桥的 Java 类全名（例："com.example.myapp.AinoImeView"）。
     // 留空 = 不启用软键盘：应用照常运行（硬件键盘仍可打字）。
-    // 该类需提供三个 native 方法（imeCommitText/imeKey/imeInsets）与静态
+    // 该类需提供四个 native 方法（imeCommitText/imeKey/imeInsets/imeDeleteSurrounding）与静态
     // 方法（attach/showIme/hideIme/detach）；本仓库 android/app/java 下有一份模板，
     // 复制进你自己的包、改包名即可 —— aino 通过 RegisterNatives 动态绑定，
     // 不依赖 JNI 的包名符号约定。
@@ -3985,6 +3995,51 @@ inline std::string utf8_from_codepoints(const std::vector<uint32_t>& cps, size_t
         out.append(buf, size_t(n));
     }
     return out;
+}
+
+// Android InputConnection 删除的是选区两侧，不是选区本身。UTF-16 长度若落在
+// surrogate pair 内，向外扩为一个完整码点，避免产生非法 UTF-8。每条事件立即
+// 更新光标/选区，因此同帧 commit/delete/commit 不会被布尔按键合并或重排。
+inline bool apply_ime_edits(std::string& text, int& caret, int& anchor,
+                            const std::vector<Input::TextEdit>& edits, bool multiline) {
+    const std::string original = text;
+    for (const auto& edit : edits) {
+        auto cps = utf8_codepoints(text);
+        const int size = int(cps.size());
+        caret = std::max(0, std::min(caret, size));
+        if (anchor >= 0) anchor = std::min(anchor, size);
+        const int lo = anchor < 0 ? caret : std::min(caret, anchor);
+        const int hi = anchor < 0 ? caret : std::max(caret, anchor);
+        if (edit.kind == Input::TextEdit::Commit) {
+            std::string filtered;
+            for (unsigned char c : edit.text)
+                if ((c >= 32 && c != 127) || (multiline && c == '\n')) filtered.push_back(char(c));
+            if (filtered.empty()) continue;
+            const auto insert = utf8_codepoints(filtered);
+            cps.erase(cps.begin() + lo, cps.begin() + hi);
+            cps.insert(cps.begin() + lo, insert.begin(), insert.end());
+            caret = lo + int(insert.size());
+            anchor = -1;
+        } else {
+            if (edit.before < 0 || edit.after < 0) continue;
+            int begin = lo, end = hi;
+            int64_t before = edit.before, after = edit.after;
+            while (begin > 0 && before > 0) {
+                --begin;
+                before -= edit.code_points || cps[size_t(begin)] <= 0xFFFF ? 1 : 2;
+            }
+            while (end < size && after > 0) {
+                after -= edit.code_points || cps[size_t(end)] <= 0xFFFF ? 1 : 2;
+                ++end;
+            }
+            cps.erase(cps.begin() + hi, cps.begin() + end);
+            cps.erase(cps.begin() + begin, cps.begin() + lo);
+            caret -= lo - begin;
+            if (anchor >= 0) anchor -= lo - begin;
+        }
+        text = utf8_from_codepoints(cps);
+    }
+    return text != original;
 }
 // 码点计数：单遍扫描，**不分配**。老实现是 utf8_codepoints(s).size()，每调一次
 // 就要为整串分配一个 uint32 数组 —— 输入框/多行文本框每帧都调它，20 万字的文档
@@ -7603,6 +7658,7 @@ struct Ui::Impl {
         gate_on = gate_next = false;
         gate_allow_n = gate_next_allow_n = 0;
         input.text_input.clear();
+        input.text_edits.clear();
         input.wheel = 0;
         for (int i = 0; i < KEY_COUNT; ++i) input.key_pressed[i] = false;
     }
@@ -7791,6 +7847,7 @@ void Ui::end_frame() {
     in.double_click = false;
     in.click_count = 0;
     in.text_input.clear();
+    in.text_edits.clear();
     for (int i = 0; i < KEY_COUNT; ++i) in.key_pressed[i] = false;
     in.mouse_delta = Vec2(0, 0);
     in.mouse_prev = in.mouse;
@@ -10381,12 +10438,18 @@ bool Ui::input(std::string* value, const Rect& box, const Style& st) {
             }
         }
 
-        const bool edit_event = !kin.text_input.empty() || kin.key_hit(KEY_BACKSPACE) || kin.key_hit(KEY_DELETE)
+        const bool edit_event = !kin.text_input.empty() || !kin.text_edits.empty() || kin.key_hit(KEY_BACKSPACE) || kin.key_hit(KEY_DELETE)
             || kin.key_hit(KEY_ENTER) || kin.key_hit(KEY_TAB) || kin.ctrl_of('X') || kin.ctrl_of('V')
             || (impl->paste && impl->paste->id == id && impl->paste->ready);
         const std::string before_text = edit_event && !undone ? *value : std::string();
         const int caret0 = impl->caret, anchor0 = impl->sel_anchor;
         uint64_t edit_kind = detail::EDIT_OTHER;
+        if (!undone && !kin.ctrl() && impl->text_veto <= 0.0f &&
+            detail::apply_ime_edits(*value, impl->caret, impl->sel_anchor, kin.text_edits, false)) {
+            changed = true;
+            impl->caret_blink = 0.0f;
+            n_cp = utf8_count(*value);
+        }
 
         int sel_from = impl->sel_anchor >= 0 ? std::min(impl->caret, impl->sel_anchor) : impl->caret;
         int sel_to   = impl->sel_anchor >= 0 ? std::max(impl->caret, impl->sel_anchor) : impl->caret;
@@ -11623,12 +11686,18 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
             }
         }
 
-        const bool edit_event = !kin.text_input.empty() || kin.key_hit(KEY_BACKSPACE) || kin.key_hit(KEY_DELETE)
+        const bool edit_event = !kin.text_input.empty() || !kin.text_edits.empty() || kin.key_hit(KEY_BACKSPACE) || kin.key_hit(KEY_DELETE)
             || kin.key_hit(KEY_ENTER) || kin.key_hit(KEY_TAB) || kin.ctrl_of('X') || kin.ctrl_of('V')
             || (impl->paste && impl->paste->id == id && impl->paste->ready);
         const std::string before_text = edit_event && !undone ? *value : std::string();
         const int caret0 = impl->caret, anchor0 = impl->sel_anchor;
         uint64_t edit_kind = detail::EDIT_OTHER;
+        if (!undone && !kin.ctrl() && impl->text_veto <= 0.0f &&
+            detail::apply_ime_edits(*value, impl->caret, impl->sel_anchor, kin.text_edits, true)) {
+            changed = true;
+            impl->caret_blink = 0.0f;
+            n_cp = utf8_count(*value);
+        }
 
         int sel_from = impl->sel_anchor >= 0 ? std::min(impl->caret, impl->sel_anchor) : impl->caret;
         int sel_to   = impl->sel_anchor >= 0 ? std::max(impl->caret, impl->sel_anchor) : impl->caret;
@@ -21286,9 +21355,9 @@ inline std::mutex& android_ime_mutex() {
     static std::mutex mutex;
     return mutex;
 }
-inline std::string& android_ime_text() {
-    static std::string text;
-    return text;
+inline std::vector<Input::TextEdit>& android_ime_edits() {
+    static std::vector<Input::TextEdit> edits;
+    return edits;
 }
 inline std::vector<int32_t>& android_ime_keys() {
     static std::vector<int32_t> keys;
@@ -21314,6 +21383,16 @@ inline Window::Impl*& android_ime_owner() {
     static Window::Impl* owner = nullptr;
     return owner;
 }
+// Java detach/attach 由 UI 队列异步执行，native owner 的切换不能靠 Java
+// instance 检查同步。每个回调携带创建窗口时的代数，拒绝已在途的旧窗口回调。
+inline uint64_t& android_ime_generation() {
+    static uint64_t generation = 0;
+    return generation;
+}
+inline bool android_ime_accepts(jlong generation) {
+    // 调用者持有 android_ime_mutex。
+    return android_ime_owner() && uint64_t(generation) == android_ime_generation();
+}
 
 inline JNIEnv* android_jni_env(AndroidApp* app) {
     if (!app || !app->activity || !app->activity->vm) return nullptr;
@@ -21327,7 +21406,7 @@ inline JNIEnv* android_jni_env(AndroidApp* app) {
     return nullptr;
 }
 
-inline void android_ime_commit_text(JNIEnv* env, jclass, jstring text) {
+inline void android_ime_commit_text(JNIEnv* env, jclass, jstring text, jlong generation) {
     if (!text) return;
     // JNI 的 GetStringUTFChars 返回 Modified UTF-8，补充平面字符会变成两个
     // surrogate。先解 UTF-16，再编码标准 UTF-8，保持应用模型与字素编辑一致。
@@ -21349,27 +21428,41 @@ inline void android_ime_commit_text(JNIEnv* env, jclass, jstring text) {
     }
     env->ReleaseStringChars(text, units);
     std::lock_guard<std::mutex> lock(android_ime_mutex());
-    if (!android_ime_owner()) return;
-    android_ime_text().append(utf8);
+    if (!android_ime_accepts(generation)) return;
+    Input::TextEdit edit;
+    edit.text = std::move(utf8);
+    android_ime_edits().push_back(std::move(edit));
     detail::android_ime_wake_signal().notify();
 }
-inline void android_ime_key(JNIEnv*, jclass, jint keycode) {
+inline void android_ime_delete_surrounding(JNIEnv*, jclass, jint before, jint after, jboolean code_points, jlong generation) {
+    if (before < 0 || after < 0 || (!before && !after)) return;
     std::lock_guard<std::mutex> lock(android_ime_mutex());
-    if (!android_ime_owner()) return;
+    if (!android_ime_accepts(generation)) return;
+    Input::TextEdit edit;
+    edit.kind = Input::TextEdit::DeleteSurrounding;
+    edit.before = before;
+    edit.after = after;
+    edit.code_points = code_points == JNI_TRUE;
+    android_ime_edits().push_back(std::move(edit));
+    android_ime_wake_signal().notify();
+}
+inline void android_ime_key(JNIEnv*, jclass, jint keycode, jlong generation) {
+    std::lock_guard<std::mutex> lock(android_ime_mutex());
+    if (!android_ime_accepts(generation)) return;
     android_ime_keys().push_back(keycode);
     detail::android_ime_wake_signal().notify();
 }
-inline void android_ime_insets(JNIEnv*, jclass, jint bottom) {
+inline void android_ime_insets(JNIEnv*, jclass, jint bottom, jlong generation) {
     // 只写互斥保护的目标值；唤醒走专用管道（looper 上注册的回调消费），
     // 不碰任何窗口状态，与窗口销毁无数据竞争。
     std::lock_guard<std::mutex> lock(android_ime_mutex());
-    if (!android_ime_owner()) return;
+    if (!android_ime_accepts(generation)) return;
     android_ime_inset() = std::max(0, int(bottom));
     detail::android_ime_wake_signal().notify();
 }
 
 // 软键盘桥的 Java 类（由 WindowConfig::ime_java_class 指定）。
-// 通过 RegisterNatives 动态绑定三个 native 方法 —— 不依赖 JNI 的
+// 通过 RegisterNatives 动态绑定四个 native 方法 —— 不依赖 JNI 的
 // "Java_<包名>_<类名>_<方法>" 符号约定，因此应用可以把这份 Java 放进
 // 自己的任意包名。
 inline jclass android_ime_class(AndroidApp* app) {
@@ -21398,31 +21491,36 @@ inline jclass android_ime_class(AndroidApp* app) {
                      android_ime_class_name().c_str());
         return nullptr;
     }
-    // 动态绑定三个 native 回调（类在任意包名下都能工作）
+    // 动态绑定四个 native 回调（类在任意包名下都能工作）
     static const JNINativeMethod methods[] = {
-        { const_cast<char*>("imeCommitText"), const_cast<char*>("(Ljava/lang/String;)V"),
+        { const_cast<char*>("imeCommitText"), const_cast<char*>("(Ljava/lang/String;J)V"),
           reinterpret_cast<void*>(&android_ime_commit_text) },
-        { const_cast<char*>("imeKey"), const_cast<char*>("(I)V"),
+        { const_cast<char*>("imeKey"), const_cast<char*>("(IJ)V"),
           reinterpret_cast<void*>(&android_ime_key) },
-        { const_cast<char*>("imeInsets"), const_cast<char*>("(I)V"),
+        { const_cast<char*>("imeInsets"), const_cast<char*>("(IJ)V"),
           reinterpret_cast<void*>(&android_ime_insets) },
+        { const_cast<char*>("imeDeleteSurrounding"), const_cast<char*>("(IIZJ)V"),
+          reinterpret_cast<void*>(&android_ime_delete_surrounding) },
     };
-    if (env->RegisterNatives(cls, methods, 3) != JNI_OK) {
+    if (env->RegisterNatives(cls, methods, sizeof(methods) / sizeof(methods[0])) != JNI_OK) {
         env->ExceptionClear();
         android_diag("ime: RegisterNatives 失败");
     }
     return cls;
 }
 
-// 静态方法调用（attach / showIme / hideIme）
+// 静态方法调用（attach/showIme/hideIme/detach 均绑定 Activity 和本窗口代数）。
 inline void android_ime_call(AndroidApp* app, const char* method) {
     if (!app || android_ime_class_name().empty()) return;
     JNIEnv* env = android_jni_env(app);
     if (!env) { android_diag("ime: no jni env"); return; }
     jclass cls = android_ime_class(app);
     if (!cls) return;
-    if (jmethodID mid = env->GetStaticMethodID(cls, method, "(Landroid/app/Activity;)V")) {
-        env->CallStaticVoidMethod(cls, mid, app->activity->clazz);
+    if (jmethodID mid = env->GetStaticMethodID(cls, method, "(Landroid/app/Activity;J)V")) {
+        jlong generation;
+        { std::lock_guard<std::mutex> lock(android_ime_mutex());
+          generation = static_cast<jlong>(android_ime_generation()); }
+        env->CallStaticVoidMethod(cls, mid, app->activity->clazz, generation);
     } else {
         android_diag("ime: 方法 %s 不存在", method);
     }
@@ -21459,6 +21557,7 @@ struct AndroidState {
     float wheel = 0.0f;
     int   clicks = 0;
     std::string text_in;
+    std::vector<Input::TextEdit> ime_edits;
     bool  key_down[KEY_COUNT] = {};
     bool  key_pressed[KEY_COUNT] = {};
     unsigned char key_repeat[KEY_COUNT] = {};
@@ -22142,6 +22241,8 @@ inline void android_feed_input(AndroidState* s) {
     in.double_click = (s->clicks >= 2);
     in.click_count = s->clicks;
     in.text_input = s->text_in;
+    in.text_edits.clear();
+    in.text_edits.swap(s->ime_edits);
     for (int i = 0; i < KEY_COUNT; ++i) {
         in.key_down[i] = s->key_down[i]; in.key_pressed[i] = s->key_pressed[i];
         in.key_repeat[i] = s->key_repeat[i];
@@ -22211,10 +22312,11 @@ inline void android_create(Window* self, const WindowConfig& cfg) {
     if (app->window) { s->surface = app->window; android_surface_resized(s); }
     {
         std::lock_guard<std::mutex> lock(android_ime_mutex());
-        android_ime_text().clear();
+        android_ime_edits().clear();
         android_ime_keys().clear();
         android_ime_inset() = 0;
         android_ime_wake_signal().consume();
+        if (++android_ime_generation() == 0) ++android_ime_generation();
         android_ime_owner() = o;
     }
     // JNI 写入的信号就是 looper 监听的信号；进程内复用这一个管道，
@@ -22272,7 +22374,7 @@ inline void android_destroy(Window* self) {
     // UI 线程可注销 looper 回调并正常释放窗口资源。
     {   std::lock_guard<std::mutex> lock(detail::android_ime_mutex());
         android_ime_owner() = nullptr;
-        android_ime_text().clear();
+        android_ime_edits().clear();
         android_ime_keys().clear();
         android_ime_inset() = 0;
         android_ime_wake_signal().consume();
@@ -22309,9 +22411,11 @@ bool Window::poll() {
     // 文字/按键是**内容变化**：必须置 content_render_next 走全量重绘，
     // 否则快速路径拷贝旧帧，打字会"看不见"。
     {   std::lock_guard<std::mutex> lock(detail::android_ime_mutex());
-        if (!detail::android_ime_text().empty()) {
-            s->text_in.append(detail::android_ime_text());
-            detail::android_ime_text().clear();
+        if (!detail::android_ime_edits().empty()) {
+            auto& events = detail::android_ime_edits();
+            s->ime_edits.insert(s->ime_edits.end(),
+                std::make_move_iterator(events.begin()), std::make_move_iterator(events.end()));
+            events.clear();
             s->content_render_next = true;
         }
         for (int32_t code : detail::android_ime_keys()) {
@@ -23533,6 +23637,52 @@ inline SystemIconMask load_system_icon(SystemIcon icon, int size) {
             raster_rrect_stroke(cv, Rect(8.5f * u, 8.5f * u, 11 * u, 11 * u), white, 2.0f * u, 1.6f * u);
             line(6.5f, 6.5f, 15.5f, 6.5f, 1.6f);
             line(6.5f, 6.5f, 6.5f, 15.5f, 1.6f);
+            break;
+        case SystemIcon::Folder:    // 文件夹：顶部标签 + 简洁折线外框
+            line(4.5f, 6.5f, 9.6f, 6.5f, 1.8f);
+            line(9.6f, 6.5f, 11.4f, 8.6f, 1.8f);
+            line(11.4f, 8.6f, 19.5f, 8.6f, 1.8f);
+            line(19.5f, 8.6f, 19.5f, 17.8f, 1.8f);
+            line(19.5f, 17.8f, 4.5f, 17.8f, 1.8f);
+            line(4.5f, 17.8f, 4.5f, 6.5f, 1.8f);
+            break;
+        case SystemIcon::Star: {    // 五角星描边（与 Windows 0xE734 / SF Symbols star 视觉一致）
+            float vx[10], vy[10];
+            for (int i = 0; i < 10; ++i) {
+                const float a = -float(M_PI) * 0.5f + float(i) * float(M_PI) / 5.0f;
+                const float r = (i & 1) ? 3.5f : 8.1f;
+                vx[i] = 12.0f + r * std::cos(a);
+                vy[i] = 12.3f + r * std::sin(a);
+            }
+            for (int i = 0; i < 10; ++i) line(vx[i], vy[i], vx[(i + 1) % 10], vy[(i + 1) % 10], 1.7f);
+            break;
+        }
+        case SystemIcon::Chart:     // 柱状榜单：三根递增圆角柱 + 基准线
+            raster_rrect(cv, Rect(5.2f * u, 12.8f * u, 3.0f * u, 5.7f * u), white, 1.0f * u);
+            raster_rrect(cv, Rect(10.5f * u, 8.8f * u, 3.0f * u, 9.7f * u), white, 1.0f * u);
+            raster_rrect(cv, Rect(15.8f * u, 5.5f * u, 3.0f * u, 13.0f * u), white, 1.0f * u);
+            line(4.2f, 18.8f, 19.8f, 18.8f, 1.6f);
+            break;
+        case SystemIcon::Trash:     // 垃圾桶：盖 + 提手 + 桶身 + 竖纹
+            line(5.2f, 7.2f, 18.8f, 7.2f, 1.8f);
+            line(9.5f, 4.8f, 14.5f, 4.8f, 1.8f);
+            line(9.5f, 4.8f, 9.5f, 7.2f, 1.6f);
+            line(14.5f, 4.8f, 14.5f, 7.2f, 1.6f);
+            line(6.8f, 7.2f, 7.6f, 18.6f, 1.7f);
+            line(17.2f, 7.2f, 16.4f, 18.6f, 1.7f);
+            line(7.6f, 18.6f, 16.4f, 18.6f, 1.7f);
+            line(10.4f, 10.4f, 10.7f, 15.8f, 1.5f);
+            line(13.6f, 10.4f, 13.3f, 15.8f, 1.5f);
+            break;
+        case SystemIcon::Warning:   // 警告：三角框 + 感叹号
+            line(12.0f, 4.6f, 4.4f, 18.6f, 1.8f);
+            line(12.0f, 4.6f, 19.6f, 18.6f, 1.8f);
+            line(4.4f, 18.6f, 19.6f, 18.6f, 1.8f);
+            line(12.0f, 9.6f, 12.0f, 13.8f, 1.8f);
+            dot(12.0f, 16.3f, 1.1f);
+            break;
+        case SystemIcon::Loader:
+            raster_arc(cv, 12 * u, 12 * u, 7.4f * u, 2.0f * u, white, -float(M_PI) * 0.5f, float(M_PI) * 1.5f, 0.0f);
             break;
         default: return mask;
     }
