@@ -1371,6 +1371,10 @@ struct Input {
      * @brief 当前指针逻辑坐标；已除以 DPI 缩放。
      */
     Vec2 mouse;                 // 逻辑坐标（已除以 DPI 缩放）
+    // Touch has no persistent mouse hover. During a scroll coordinates still
+    // follow the finger for wheel routing, but controls must not become hot.
+    bool pointer_hover = true;
+    bool touch_scrolling = false;
     /**
      * @brief 上一帧指针逻辑坐标。
      */
@@ -3765,6 +3769,7 @@ int system_icon_worker_entry(int argc, char** argv);
 #elif defined(AINO_PLATFORM_ANDROID)
 #  include <unistd.h>
 #  include <time.h>
+#  include <sys/system_properties.h>
 #  include <android/log.h>
 #  include <android/looper.h>
 #  include <android/input.h>
@@ -3844,7 +3849,15 @@ extern char** environ;
 #include <fstream>
 #include <atomic>
 #include <mutex>
-#if defined(_M_X64) || defined(__SSE2__)
+#if defined(AINO_TEST_NEON)
+// Run the ARM kernels against the scalar reference on an x86 development host.
+#  define SIMDE_ENABLE_NATIVE_ALIASES
+#  include <simde/arm/neon.h>
+#  define AINO_CPU_NEON 1
+#elif !defined(AINO_DISABLE_SIMD) && (defined(__aarch64__) || defined(_M_ARM64))
+#  include <arm_neon.h>
+#  define AINO_CPU_NEON 1
+#elif !defined(AINO_DISABLE_SIMD) && (defined(_M_X64) || defined(__SSE2__))
 #  include <emmintrin.h>
 #  define AINO_CPU_SSE2 1
 #endif
@@ -4378,7 +4391,7 @@ inline std::string font_family_from_file(const std::string& path) {
 //     内存布局：4 字节/像素。Windows / Linux 是 BGRA，macOS 和 Android 是 RGBA
 //     （ANativeWindow 锁出来的 RGBA_8888 缓冲与 CoreText 位图同序）。
 // =============================================================================
-#if defined(AINO_PLATFORM_MACOS) || defined(AINO_PLATFORM_ANDROID)
+#if defined(AINO_PLATFORM_MACOS) || defined(AINO_PLATFORM_ANDROID) || defined(AINO_TEST_RGBA)
 static const int CH_R = 0, CH_G = 1, CH_B = 2, CH_A = 3;
 #else
 static const int CH_B = 0, CH_G = 1, CH_R = 2, CH_A = 3;
@@ -4400,6 +4413,20 @@ inline uint32_t pack_opaque(const Color& c) {
     std::memcpy(&v, b, 4);
     return v;
 }
+
+#if defined(AINO_CPU_NEON)
+inline float32x4_t neon_channels(uint32_t pixel) {
+    const uint8x8_t bytes = vreinterpret_u8_u32(vdup_n_u32(pixel));
+    return vcvtq_f32_u32(vmovl_u16(vget_low_u16(vmovl_u8(bytes))));
+}
+inline uint32_t neon_pack(float32x4_t value, bool swap_rb) {
+    const uint16x4_t words = vmovn_u32(vcvtq_u32_f32(vaddq_f32(value,vdupq_n_f32(.5f))));
+    const uint8x8_t bytes = vmovn_u16(vcombine_u16(words,words));
+    uint32_t pixel = vget_lane_u32(vreinterpret_u32_u8(bytes),0) | 0xff000000u;
+    if (swap_rb) pixel = (pixel&0xff00ff00u) | ((pixel&0xffu)<<16) | ((pixel>>16)&0xffu);
+    return pixel;
+}
+#endif
 
 /**
  * @brief 借用物理像素缓冲和平台绘制句柄的底层画布。
@@ -4541,6 +4568,22 @@ struct Canvas {
         const int sr = int(c.r) * sa, sg = int(c.g) * sa, sb = int(c.b) * sa;
         uint8_t* p = px + size_t(y) * size_t(stride) + size_t(x0) * 4u;
         int remaining = x1 - x0;
+#if defined(AINO_CPU_NEON)
+        // ARM64 counterpart of the SSE2 constant-alpha row kernel.
+        for (; remaining >= 16; remaining -= 16, p += 64) {
+            uint8x16x4_t rgba = vld4q_u8(p);
+            const int channels[] = {CH_R,CH_G,CH_B};
+            const int colors[] = {sr,sg,sb};
+            for (int c = 0; c < 3; ++c) {
+                const uint8x16_t old = rgba.val[channels[c]];
+                const uint16x8_t low = vaddq_u16(vmulq_n_u16(vmovl_u8(vget_low_u8(old)),uint16_t(inv)),vdupq_n_u16(uint16_t(colors[c]+128)));
+                const uint16x8_t high = vaddq_u16(vmulq_n_u16(vmovl_u8(vget_high_u8(old)),uint16_t(inv)),vdupq_n_u16(uint16_t(colors[c]+128)));
+                rgba.val[channels[c]] = vcombine_u8(vshrn_n_u16(low,8),vshrn_n_u16(high,8));
+            }
+            rgba.val[CH_A] = vdupq_n_u8(255);
+            vst4q_u8(p,rgba);
+        }
+#endif
 #if defined(AINO_CPU_SSE2)
         // 四像素一组；16 位乘加与下方标量公式逐位一致，避免降低渐变精度。
         uint16_t bias[8];
@@ -4576,6 +4619,26 @@ struct Canvas {
     inline void blend_rgba_row(int y, int x0, int x1, const uint8_t* source) {
         uint8_t* dst = px + size_t(y) * size_t(stride) + size_t(x0) * 4u;
         int count = x1 - x0;
+#if defined(AINO_CPU_NEON)
+        for (; count >= 4; count -= 4, source += 16, dst += 16) {
+            const uint8x16_t src = vld1q_u8(source);
+            const uint32x4_t alphas = vshrq_n_u32(vreinterpretq_u32_u8(src),24);
+            if (vmaxvq_u32(alphas) == 0) continue;
+            if (vminvq_u32(alphas) == 255 && CH_R == 0) { vst1q_u8(dst,src); continue; }
+            for (int i = 0; i < 4; ++i) {
+                const auto* s = source+i*4; auto* d = dst+i*4;
+                if (!s[3]) continue;
+                uint32_t packed, old;
+                std::memcpy(&packed,s,4); std::memcpy(&old,d,4);
+                const float alpha = float(s[3])*(1.f/255.f);
+                float32x4_t color = neon_channels(packed);
+                if (CH_R == 2) color = vsetq_lane_f32(float(s[2]),vsetq_lane_f32(float(s[0]),color,2),0);
+                const float32x4_t value = vaddq_f32(vmulq_n_f32(color,alpha),vmulq_n_f32(neon_channels(old),1.f-alpha));
+                const uint32_t result = neon_pack(value,false);
+                std::memcpy(d,&result,4);
+            }
+        }
+#endif
 #if defined(AINO_CPU_SSE2)
         const __m128i zero = _mm_setzero_si128();
         const __m128i mask = _mm_set1_epi32(int(0xff000000u));
@@ -5639,7 +5702,11 @@ inline void raster_shadow(Canvas& cv, const Rect& r, float rad, float blur, cons
 // 为什么先降采样：模糊本身就是低通，1/2 或 1/4 分辨率上算完再放大，视觉上
 // 没有区别，像素数直接除以 4 / 16。1180×760 的窗口上，一整条 940×300 的玻璃
 // 实测 0.7ms（1/4 采样），比一次圆角填充还便宜。
-inline void blur_backdrop(Canvas& cv, const Rect& p, float rad, float blur) {
+inline void blur_backdrop(Canvas& cv, const Rect& p, float rad, float blur
+#ifdef AINO_RENDER_DIAGNOSTICS
+    , bool reference_interpolation = false
+#endif
+) {
     if (blur < 0.8f || p.w < 2.0f || p.h < 2.0f) return;
 
     // 采样范围比目标矩形外扩 1.5·blur：边缘像素也要有"外面的内容"可模糊，
@@ -5754,6 +5821,8 @@ inline void blur_backdrop(Canvas& cv, const Rect& p, float rad, float blur) {
     const int step = 256 / S;                   // 输出 1px 在缩小图上的步进
     const int channels[3] = {CH_R, CH_G, CH_B};
     const float frad = rad;
+    thread_local std::vector<uint16_t> vertical_mix;
+    vertical_mix.resize(size_t(bw)*3u);
     for (int y = ry0; y < ry1; ++y) {
         if (cv.clipped && (y < cv.clip_y0 || y >= cv.clip_y1)) continue;
         uint8_t* row = cv.px + size_t(y) * size_t(cv.stride);
@@ -5765,6 +5834,11 @@ inline void blur_backdrop(Canvas& cv, const Rect& p, float rad, float blur) {
         const int y0 = fy0, y1 = clampi(fy0 + 1, 0, bh - 1);
         const uint8_t* row0 = &blur_a[size_t(y0) * size_t(bw) * 3u];
         const uint8_t* row1 = &blur_a[size_t(y1) * size_t(bw) * 3u];
+        // Factor the vertical interpolation once per low-resolution sample,
+        // rather than four full RGB taps for every output pixel. No rounding
+        // until the final >>16: identical to the original bilinear expression.
+        for (size_t i = 0; i < vertical_mix.size(); ++i)
+            vertical_mix[i] = uint16_t(int(row0[i])*(256-wy)+int(row1[i])*wy);
         const float yc = float(y) + 0.5f;
         const bool y_flat = (yc >= p.y + frad) && (yc < p.bottom() - frad);
         // 行内也要分两段：中间是一条**不带遮罩**的快路径（cov 恒 1），只有左右
@@ -5786,9 +5860,16 @@ inline void blur_backdrop(Canvas& cv, const Rect& p, float rad, float blur) {
             uint8_t* q = row + size_t(x) * 4u;
             const int ih = 256 - wy;
             for (int ch = 0; ch < 3; ++ch) {
-                const int top = int(s00[ch]) * iw + int(s10[ch]) * wx;
-                const int bot = int(s01[ch]) * iw + int(s11[ch]) * wx;
-                const int v = (top * ih + bot * wy) >> 16;
+                int v;
+#ifdef AINO_RENDER_DIAGNOSTICS
+                if (reference_interpolation) {
+                    const int top = int(s00[ch])*iw+int(s10[ch])*wx;
+                    const int bot = int(s01[ch])*iw+int(s11[ch])*wx;
+                    v = (top*ih+bot*wy)>>16;
+                } else
+#endif
+                v = (int(vertical_mix[size_t(x0)*3u+ch])*iw
+                    +int(vertical_mix[size_t(x1)*3u+ch])*wx)>>16;
                 const int channel = channels[ch];
                 q[channel] = (cov >= 0.999f)
                             ? uint8_t(v)
@@ -7129,10 +7210,16 @@ struct Ui::Impl {
     Cursor cursor = Cursor::Arrow;
     // AINO_PROF=1 时按图元分项累计耗时，定位"这一帧花在哪"。
     bool     prof_on = false;
+#if defined(AINO_RENDER_DIAGNOSTICS) || defined(AINO_PLATFORM_ANDROID)
+    // Host diagnostic switches; Android enables them only with its profiling property.
+    bool diagnostic_skip_images = false, diagnostic_skip_blur = false;
+#endif
     uint64_t pf_fill_us = 0, pf_stroke_us = 0, pf_text_us = 0, pf_circle_us = 0;
     uint32_t pf_fill_n = 0, pf_stroke_n = 0, pf_text_n = 0, pf_circle_n = 0;
     uint64_t pf_image_us = 0, pf_shadow_us = 0, pf_blur_us = 0;
     uint32_t pf_image_n = 0, pf_shadow_n = 0, pf_blur_n = 0;
+    uint32_t pf_image_rows_n = 0, pf_image_scaled_n = 0;
+    uint64_t pf_image_rows_px = 0, pf_image_scaled_px = 0;
     // 面积/字符数：用来分"面积大"还是"每像素慢" —— 只有耗时没有面积，
     // 没法判断该优化算法还是该少画。
     uint64_t pf_fill_px = 0, pf_text_ch = 0;
@@ -7961,7 +8048,7 @@ Rect Ui::end_measure() {
 bool Ui::measuring() const { return impl->measure_on; }
 
 bool Ui::hovered(const Rect& box) {
-    if (impl->measure_on) return false;
+    if (impl->measure_on || !impl->input.pointer_hover || impl->input.touch_scrolling) return false;
     impl->hover_region(box);
     return box.contains(impl->input.mouse.x, impl->input.mouse.y)
         && !impl->clip_excludes(impl->input.mouse.x, impl->input.mouse.y)
@@ -8194,6 +8281,9 @@ void Ui::fill_rect(const Rect& r, const Color& c, float radius) {
 
 void Ui::draw_image(const Image& image, const Rect& box) {
     detail::ProfTick _pt(&impl->pf_image_us, &impl->pf_image_n, impl->prof_on);
+#if defined(AINO_RENDER_DIAGNOSTICS) || defined(AINO_PLATFORM_ANDROID)
+    if (impl->diagnostic_skip_images) return;
+#endif
     if (!image.valid() || box.empty()) return;
     if (impl->measure_on) { impl->measure_add(box); return; }
     if (!impl->canvas) return;
@@ -8255,6 +8345,7 @@ void Ui::draw_image(const Image& image, const Rect& box) {
             const int begin = std::max(x0, x0 - sx_base);
             const int end = std::min(x1, x0 + image.width - sx_base);
             if (end <= begin) return;
+            if (impl->prof_on) { ++impl->pf_image_rows_n; impl->pf_image_rows_px += uint64_t(end-begin)*uint64_t(y1-y0); }
             const bool aligned_y = std::fabs(fy_at - std::round(fy_at)) < 1e-3f;
             for (int y = y0; y < y1; ++y) {
                 const float sample_y = fy_at + float(y - y0);
@@ -8269,6 +8360,43 @@ void Ui::draw_image(const Image& image, const Rect& box) {
                 const uint8_t* q = image.pixels.data() + size_t(sy1) * stride_px + offset;
                 uint8_t* dst = cv.px + size_t(y) * size_t(cv.stride) + size_t(begin) * 4u;
                 for (int x = begin; x < end; ++x, p += 4, q += 4, dst += 4) {
+#if defined(AINO_CPU_NEON)
+                    if (x+4 <= end) {
+                        const uint8x16_t a = vld1q_u8(p), b = vld1q_u8(q);
+                        const uint8x16_t opacity = wy == 0.f ? a : vandq_u8(a,b);
+                        if (vminvq_u32(vshrq_n_u32(vreinterpretq_u32_u8(opacity),24)) == 255) {
+                            if (wy == 0.f && detail::CH_R == 0) vst1q_u8(dst,a);
+                            else {
+                                // Interpolate four pixels together. Eight-bit
+                                // weights differ from float by at most one channel
+                                // value; alpha/transparent edges keep the exact path.
+                                const uint16_t weight = uint16_t(wy*256.f+.5f), inverse = 256-weight;
+                                const uint16x8_t round = vdupq_n_u16(128);
+                                const uint16x8_t lo = vaddq_u16(vaddq_u16(
+                                    vmulq_n_u16(vmovl_u8(vget_low_u8(a)),inverse),
+                                    vmulq_n_u16(vmovl_u8(vget_low_u8(b)),weight)),round);
+                                const uint16x8_t hi = vaddq_u16(vaddq_u16(
+                                    vmulq_n_u16(vmovl_u8(vget_high_u8(a)),inverse),
+                                    vmulq_n_u16(vmovl_u8(vget_high_u8(b)),weight)),round);
+                                const uint8x16_t rgba = vcombine_u8(vshrn_n_u16(lo,8),vshrn_n_u16(hi,8));
+                                if (detail::CH_R == 0) vst1q_u8(dst,rgba);
+                                else {
+                                    uint32_t packed[4]; vst1q_u32(packed,vreinterpretq_u32_u8(rgba));
+                                    for (int i = 0; i < 4; ++i) {
+                                        const uint32_t value = packed[i];
+                                        const uint32_t swapped = (value&0xff00ff00u)|((value&0xffu)<<16)|((value>>16)&0xffu);
+                                        std::memcpy(dst+i*4,&swapped,4);
+                                    }
+                                }
+                            }
+                            x += 3; p += 12; q += 12; dst += 12; continue;
+                        }
+                        if (wy == 0.f) {
+                            cv.blend_rgba_row(y,x,x+4,p);
+                            x += 3; p += 12; q += 12; dst += 12; continue;
+                        }
+                    }
+#endif
 #if defined(AINO_CPU_SSE2)
                     if (x + 4 <= end) {
                         const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
@@ -8376,6 +8504,7 @@ void Ui::draw_image(const Image& image, const Rect& box) {
     // 页面缩放与共享海报飞行都没有旋转：横向采样表只算一次，所有行复用。
     // 保留四邻域双线性过滤；透明边缘仍按预乘 alpha 插值后合成。
     if (m.b == 0.0f && m.c == 0.0f && m.a > 0.0f && m.d > 0.0f) {
+        if (impl->prof_on) { ++impl->pf_image_scaled_n; impl->pf_image_scaled_px += uint64_t(x1-x0)*uint64_t(y1-y0); }
         struct ImageColumn {
             size_t offset0 = 0, offset1 = 0;
             float weight = 0;
@@ -8456,6 +8585,16 @@ void Ui::draw_image(const Image& image, const Rect& box) {
                     const __m128i words = _mm_packs_epi32(integers, zero);
                     const uint32_t packed = uint32_t(_mm_cvtsi128_si32(_mm_packus_epi16(words, zero))) | 0xff000000u;
                     std::memcpy(dst, &packed, sizeof(packed));
+#elif defined(AINO_CPU_NEON)
+                    uint32_t p0,p1,p2,p3;
+                    std::memcpy(&p0,taps[0],4); std::memcpy(&p1,taps[1],4);
+                    std::memcpy(&p2,taps[2],4); std::memcpy(&p3,taps[3],4);
+                    float32x4_t value = vmulq_n_f32(detail::neon_channels(p0),weights[0]);
+                    value = vaddq_f32(value,vmulq_n_f32(detail::neon_channels(p1),weights[1]));
+                    value = vaddq_f32(value,vmulq_n_f32(detail::neon_channels(p2),weights[2]));
+                    value = vaddq_f32(value,vmulq_n_f32(detail::neon_channels(p3),weights[3]));
+                    const uint32_t packed = detail::neon_pack(value,detail::CH_R == 2);
+                    std::memcpy(dst,&packed,4);
 #else
                     const int channels[] = {detail::CH_R, detail::CH_G, detail::CH_B};
                     for (int c = 0; c < 3; ++c) {
@@ -8589,6 +8728,7 @@ void Ui::inner_shadow(const Rect& r, const Color& c, float radius, float blur, f
 
 void Ui::fill_rect_grad(const Rect& r, const Color& top, const Color& bottom,
                                float radius, float smooth) {
+    detail::ProfTick _pt(&impl->pf_fill_us, &impl->pf_fill_n, impl->prof_on);
     if (impl->measure_on) { if (!r.empty()) impl->measure_add(r); return; }
     if (!impl->canvas || r.empty()) return;
     if (top.a == 0 && bottom.a == 0) return;
@@ -8682,6 +8822,9 @@ void Ui::drop_shadow(const Rect& r, float radius, float blur, const Color& c, fl
 // -----------------------------------------------------------------------------
 void Ui::backdrop_blur(const Rect& r, float radius, float blur) {
     detail::ProfTick _pt(&impl->pf_blur_us, &impl->pf_blur_n, impl->prof_on);
+#if defined(AINO_RENDER_DIAGNOSTICS) || defined(AINO_PLATFORM_ANDROID)
+    if (impl->diagnostic_skip_blur) return;
+#endif
     if (impl->measure_on) { if (!r.empty()) impl->measure_add(r); return; }
     if (!impl->canvas || r.empty() || blur < 0.8f) return;
     // 旋转时不做：模糊要按"屏幕空间的一块矩形"采样，跟着转就不是那块像素了。
@@ -21548,6 +21691,8 @@ struct AndroidState {
     int pw = 0, ph = 0;                 // surface 物理像素
     float device_scale = 1.0f;          // 密度 / 160（render_scale 之前的原始值）
     float render_scale = 1.0f;
+    bool profile = false;
+    uint64_t profile_frame = 0;
 
     // 输入缓存：字段与 X11State 同构，坐标为窗口物理像素，feed 时统一除 scale。
     float mx = -1e6f, my = -1e6f;
@@ -22046,12 +22191,11 @@ inline void android_touch_begin(AndroidState* s, float px, float py) {
 // 的自然漂移常达 10~15px，阈值太小会把"想点击"误判成"想滚动"—— 表现是
 // 按下有反馈、抬手却不生效（多点几次才中，且状态直接跳变、跳过动画）。
 inline constexpr float kAinoTouchSlop = 24.0f;
-// 纵向位移超过它的两倍才算"真的在滚动"，否则仍按点击处理（滚动一格约 60px，
-// 滑不到半格不构成滚动意图）。
-inline constexpr float kAinoScrollCancel = 48.0f;
 
 inline void android_touch_move(AndroidState* s, float px, float py) {
     const float ds = s->owner->scale / s->render_scale;
+    s->mx = px;
+    s->my = py;
     if (!s->btn_down[0] && s->gesture_axis != 1) { s->mx = px; s->my = py; return; }
     const float dx = px - s->touch_start_x, dy = py - s->touch_start_y;
     if (s->gesture_axis == 0) {
@@ -22067,8 +22211,6 @@ inline void android_touch_move(AndroidState* s, float px, float py) {
             s->gesture_axis = 1;   // 竖向 → 滚动：控件不再"按住"
             s->touch_scroll = true;
             s->btn_down[0] = false;   // 但保留 btn_pressed 边沿（见字段注释）
-            s->mx = s->touch_start_x;
-            s->my = s->touch_start_y;
         } else {
             s->gesture_axis = 2;   // 横向 → 保持按压拖动（滑块、拖动条跟手）。
         }
@@ -22085,12 +22227,9 @@ inline void android_touch_move(AndroidState* s, float px, float py) {
 
 inline void android_touch_end(AndroidState* s, bool cancel, float py) {
     if (!cancel) {
-        // 竖向滑动但幅度很小（不足一格滚动）→ 仍算点击：滚动模式只是为了
-        // 让控件别跟着手指走，抬手时按总位移把点击补回来。
-        const float ds = s->owner->scale / s->render_scale;
-        const bool scrolled_away = s->touch_scroll
-            && std::fabs(py - s->touch_start_y) > kAinoScrollCancel * ds;
-        if (!s->touch_scroll || !scrolled_away) {
+        // Once scrolling owns the gesture, UP must never become a click, even
+        // if the finger returns near the starting point.
+        if (!s->touch_scroll) {
             s->btn_released[0] = true;
             s->ime_tap_rearm = true;   // 一次点击完成：可能意图唤出键盘（由 ime_pos 决定）
         }
@@ -22117,6 +22256,7 @@ inline int32_t android_handle_input(AndroidApp* app, AInputEvent* e) {
             case AMOTION_EVENT_ACTION_POINTER_DOWN:
                 if (s->gesture_axis != 1) {   // 第二根手指：一律转入滚动
                     s->gesture_axis = 1;
+                    s->touch_scroll = true;
                     s->btn_down[0] = false;
                     s->btn_pressed[0] = false;
                     s->touch_last_y = py;
@@ -22126,6 +22266,7 @@ inline int32_t android_handle_input(AndroidApp* app, AInputEvent* e) {
                 android_touch_move(s, px, py);
                 break;
             case AMOTION_EVENT_ACTION_UP:
+                s->mx = px; s->my = py;
                 android_touch_end(s, false, py);
                 break;
             case AMOTION_EVENT_ACTION_POINTER_UP: {
@@ -22236,6 +22377,9 @@ inline void android_feed_input(AndroidState* s) {
     in.mouse = Vec2(s->mx / ds, (s->my + float(s->ime_pan) / s->render_scale) / ds);
     in.mouse_prev = prev;
     in.mouse_delta = Vec2(in.mouse.x - prev.x, in.mouse.y - prev.y);
+    in.touch_scrolling = s->touch_scroll || (s->wheel != 0.f && !s->btn_down[0]);
+    in.pointer_hover = !in.touch_scrolling && (s->btn_down[0] || s->btn_released[0]);
+    if (in.touch_scrolling) { u->active = 0; u->active_scope_id = 0; }
     for (int i = 0; i < 3; ++i) { in.pressed[i] = s->btn_pressed[i]; in.released[i] = s->btn_released[i]; in.down[i] = s->btn_down[i]; }
     in.wheel = s->wheel;
     in.double_click = (s->clicks >= 2);
@@ -22302,6 +22446,19 @@ inline void android_create(Window* self, const WindowConfig& cfg) {
         return;
     }
     auto* s = new AndroidState();
+    char profile_property[PROP_VALUE_MAX]{};
+    __system_property_get("debug.aino.profile",profile_property);
+    s->profile = profile_property[0] == '1';
+    if (s->profile) o->ui.impl->prof_on = true;
+    if (s->profile) {
+        char ablation[PROP_VALUE_MAX]{};
+        __system_property_get("debug.aino.skip_images",ablation);
+        o->ui.impl->diagnostic_skip_images = ablation[0] == '1';
+        __system_property_get("debug.aino.skip_blur",ablation);
+        o->ui.impl->diagnostic_skip_blur = ablation[0] == '1';
+        __android_log_print(ANDROID_LOG_INFO,"aino-perf","config skip_images=%d skip_blur=%d",
+            int(o->ui.impl->diagnostic_skip_images),int(o->ui.impl->diagnostic_skip_blur));
+    }
     s->owner = o;
     s->app = app;
     s->paused = app->activity_paused;
@@ -22447,6 +22604,20 @@ void Window::render() {
     if (!s->surface || s->paused) return;
     if (o->ui.impl->frame_open) { o->need_frame = true; return; }
 
+    auto profile_now = []() -> uint64_t {
+        timespec value{}; clock_gettime(CLOCK_MONOTONIC,&value);
+        return uint64_t(value.tv_sec)*1000000u + uint64_t(value.tv_nsec/1000);
+    };
+    const uint64_t profile_start = s->profile ? profile_now() : 0;
+    uint64_t profile_lock = 0, profile_ui = 0, profile_copy = 0;
+    bool profile_content = false;
+    if (s->profile) {
+        auto* p = o->ui.impl;
+        p->pf_image_us = p->pf_blur_us = p->pf_fill_us = p->pf_text_us = p->pf_shadow_us = 0;
+        p->pf_image_rows_n = p->pf_image_scaled_n = 0;
+        p->pf_image_rows_px = p->pf_image_scaled_px = 0;
+    }
+
     timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     const uint64_t now = uint64_t(ts.tv_sec) * 1000u + uint64_t(ts.tv_nsec / 1000000);
@@ -22472,19 +22643,34 @@ void Window::render() {
     }
 
     ANativeWindow_Buffer buffer;
+    const uint64_t lock_started = s->profile ? profile_now() : 0;
     if (ANativeWindow_lock(s->surface, &buffer, nullptr) != 0 || !buffer.bits) {
         static int lock_fails = 0;
         if (lock_fails++ < 3) aino::android_diag("ANativeWindow_lock FAILED (第 %d 次)", lock_fails);
         o->need_frame = true;   // BufferQueue 偶发拒锁，下一帧重试
         return;
     }
+    if (s->profile) profile_lock = profile_now()-lock_started;
     o->canvas.px = static_cast<uint8_t*>(buffer.bits);
     o->canvas.w = buffer.width;
     o->canvas.h = buffer.height;
     o->canvas.stride = buffer.stride * 4;   // stride 是**像素**，不是字节
-    detail::ScopeExit present([o, s] {
+    detail::ScopeExit present([&] {
+        const uint64_t post_started = s->profile ? profile_now() : 0;
         ANativeWindow_unlockAndPost(s->surface);
         o->canvas.px = nullptr;
+        if (s->profile) {
+            const uint64_t ended = profile_now();
+            const auto* p = o->ui.impl;
+            __android_log_print(ANDROID_LOG_INFO,"aino-perf",
+                "frame=%llu size=%dx%d full=%d total_us=%llu lock_us=%llu ui_us=%llu copy_us=%llu post_us=%llu image_us=%llu blur_us=%llu fill_us=%llu text_us=%llu shadow_us=%llu rows_n=%u scaled_n=%u rows_px=%llu scaled_px=%llu",
+                (unsigned long long)++s->profile_frame,o->canvas.w,o->canvas.h,int(profile_content),
+                (unsigned long long)(ended-profile_start),(unsigned long long)profile_lock,
+                (unsigned long long)profile_ui,(unsigned long long)profile_copy,(unsigned long long)(ended-post_started),
+                (unsigned long long)p->pf_image_us,(unsigned long long)p->pf_blur_us,
+                (unsigned long long)p->pf_fill_us,(unsigned long long)p->pf_text_us,(unsigned long long)p->pf_shadow_us,
+                p->pf_image_rows_n,p->pf_image_scaled_n,(unsigned long long)p->pf_image_rows_px,(unsigned long long)p->pf_image_scaled_px);
+        }
     });
 
     // 只有纯键盘平移才复用内容；控件动画和定时重绘仍完整调用应用。
@@ -22494,6 +22680,7 @@ void Window::render() {
         || !s->frame_content_valid
         || s->frame_content.size() != size_t(o->canvas.h) * size_t(o->canvas.stride);
     s->content_render_next = false;
+    profile_content = content_render;
     s->inset_pending = false;
 
     const size_t bytes = size_t(o->canvas.stride);
@@ -22507,9 +22694,11 @@ void Window::render() {
         Ui& ui = o->ui;
         // 始终绘制**完整窗口**：键盘盖住下半屏，但绘制不能缺 —— 平移露出
         // 的区域才有内容。跟随键盘的平滑上移由帧末平移实现。
+        const uint64_t ui_started = s->profile ? profile_now() : 0;
         ui.begin_frame(float(o->canvas.w) / o->scale, float(o->canvas.h) / o->scale, dt, o->scale);
         if (o->frame_cb_ptr) o->frame_cb_ptr();
         ui.end_frame();
+        if (s->profile) profile_ui = profile_now()-ui_started;
         // 帧末软键盘对账（只在内容帧做）：本帧 ime_pos 没触发 = 输入框失焦
         // → 收键盘。快速动画帧不绘制 UI、ime_owner 恒为 false，若在这里
         // 对账会把刚弹出的键盘立刻收掉（弹收打架，实测就是这样）。
@@ -22521,18 +22710,29 @@ void Window::render() {
         s->ime_focus_gained = ui.impl->ime_owner && !s->ime_prev_owner;
         s->ime_prev_owner = ui.impl->ime_owner;
         // 保存未平移的完整内容，供后续键盘动画帧快速复用
-        s->frame_content.resize(size_t(o->canvas.h) * bytes);
-        for (int y = 0; y < o->canvas.h; ++y)
-            std::memcpy(s->frame_content.data() + size_t(y) * bytes,
-                        base + size_t(y) * bytes, bytes);
-        s->frame_content_valid = true;
+        const uint64_t copy_started = s->profile ? profile_now() : 0;
+        // The retained full frame is used only for IME panning. Browsing used
+        // to copy ~25MB at 3000x2120 on every frame even with no text focus.
+        // Invalidating it forces a fresh content frame before any later reuse.
+        if (ui.impl->ime_owner || s->ime_shown || s->ime_inset > 0 || s->ime_inset_target > 0) {
+            s->frame_content.resize(size_t(o->canvas.h) * bytes);
+            for (int y = 0; y < o->canvas.h; ++y)
+                std::memcpy(s->frame_content.data() + size_t(y) * bytes,
+                            base + size_t(y) * bytes, bytes);
+            s->frame_content_valid = true;
+        } else {
+            s->frame_content_valid = false;
+        }
+        if (s->profile) profile_copy = profile_now()-copy_started;
     } else {
         // 快速路径：把上一帧内容拷回锁定缓冲（随后统一做平移）。
         // 必须清掉 need_frame —— 否则收敛后 run() 仍每轮全速跑这条路径空转。
         o->need_frame = false;
+        const uint64_t copy_started = s->profile ? profile_now() : 0;
         for (int y = 0; y < o->canvas.h; ++y)
             std::memcpy(base + size_t(y) * bytes,
                         s->frame_content.data() + size_t(y) * bytes, bytes);
+        if (s->profile) profile_copy = profile_now()-copy_started;
     }
 
     // 呈现平移：聚焦输入框被键盘沿挡住时整幅内容上移露出光标盒；失焦收键盘

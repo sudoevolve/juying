@@ -1,6 +1,8 @@
 #include "platform.h"
 #include "kazumi.h"
 #include "text.h"
+#include "quality.h"
+#include <chrono>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -156,7 +158,7 @@ std::vector<std::vector<double>> fingerprints(const std::string& key, const std:
     if (has("dytt")) { result.push_back({5.567, 2.933, 5.7, 3.333, 1.533}); result.push_back({6.667, 2.133, 3.233, 3.733}); }
     return result;
 }
-struct Playlist { bool master = false, media = false; std::string variant, segment; };
+struct Playlist { bool master = false, media = false; std::string variant, segment; int width=0,height=0; uint64_t bitrate=0; double seconds=0; };
 Playlist parse_playlist(const std::vector<View>& lines) {
     Playlist result;
     uint64_t best = 0;
@@ -167,10 +169,16 @@ Playlist parse_playlist(const std::vector<View>& lines) {
             const auto p = line.find("BANDWIDTH=");
             const uint64_t rate = p == line.npos ? 0 : std::strtoull(line.data() + p + 10, nullptr, 10);
             if (i + 1 < lines.size() && lines[i + 1].front() != '#') {
-                if (result.variant.empty() || rate > best) { result.variant = lines[i + 1]; best = rate; }
+                if (result.variant.empty() || rate > best) {
+                    result.variant = lines[i + 1]; best = rate; result.bitrate=rate;
+                    auto resolution=attribute(line,"RESOLUTION");
+                    if(!resolution.empty() && resolution.front()=='"')resolution.remove_prefix(1);
+                    auto split=resolution.find('x');
+                    if(split!=resolution.npos) { result.width=std::atoi(std::string(resolution.substr(0,split)).c_str());result.height=std::atoi(std::string(resolution.substr(split+1)).c_str()); }
+                }
                 ++i;
             }
-        } else if (starts(line, "#EXTINF")) result.media = true;
+        } else if (starts(line, "#EXTINF")) { result.media = true;if(result.segment.empty())result.seconds=std::atof(std::string(line.substr(8)).c_str()); }
         else if (line.front() != '#' && !result.master && result.segment.empty()) { result.segment = line; result.media = true; }
     }
     return result;
@@ -277,9 +285,17 @@ Stream resolve_once(const std::string& url, const std::string& referer, int time
         if (!safe_playlist(lines, url)) { result.kind = 0; return result; }
         const auto pl = parse_playlist(lines);
         const std::string ref = referer.empty() ? url : referer;
-        if (pl.master) return pl.variant.empty() ? result : resolve_once(join_url(url, pl.variant), ref, timeout, key, depth + 1);
+        if (pl.master) {
+            if(pl.variant.empty())return result;
+            auto selected=resolve_once(join_url(url, pl.variant), ref, timeout, key, depth+1);
+            if(selected.ok()){selected.width=pl.width;selected.height=pl.height;selected.bitrate_bps=pl.bitrate;}
+            return selected;
+        }
         const auto filtered = pl.media && g_ad_filter.load() ? filter_m3u8_playlist(response.body, url, key) : M3u8FilterResult();
         const auto clean = filtered.removed_segments ? parse_playlist(lines_of(filtered.text)) : pl;
+        result.sample_url=clean.segment.empty()?std::string():join_url(url,clean.segment);
+        result.sample_seconds=clean.seconds;
+        result.referer=ref;
         if (!clean.segment.empty() && !url_reachable(join_url(url, clean.segment), timeout, ref) &&
             !url_reachable(join_url(url, clean.segment), timeout, {})) { result.kind = 0; return result; }
         if (filtered.removed_segments) {
@@ -459,5 +475,44 @@ M3u8FilterResult filter_m3u8_playlist(const std::string& body, const std::string
 }
 Stream resolve_stream(const std::string& url, const std::string& referer, int timeout_ms, const std::string& source_key) {
     return resolve_once(url, referer, timeout_ms, source_key, 0);
+}
+
+StreamQuality measure_stream_quality(const Stream& stream,int timeout_ms) {
+    StreamQuality q; q.width=stream.width;q.height=stream.height;q.bitrate_bps=stream.bitrate_bps;
+    if(!stream.ok()){q.note="无法解析";return q;}
+    const std::string target=stream.sample_url.empty() ? (is_safe_http_url(stream.url)?stream.url:stream.raw_url) : stream.sample_url;
+    if(!is_safe_http_url(target)){q.note="无可测速地址";return q;}
+    HttpReq request;request.url=target;request.timeout_ms=std::clamp(timeout_ms,500,5000);
+    request.decode_gzip=false;request.max_bytes=1024u*1024u;
+    request.headers={{"Range","bytes=0-1048575"}};
+    if(!stream.referer.empty())request.headers.emplace_back("Referer",stream.referer);
+    using C=std::chrono::steady_clock; const auto started=C::now();
+    uint64_t bytes=0,total=0;bool capped=false,accepted=false;std::string prefix,error;
+    const int status=http_stream(request,[&](const Resp& response){
+        accepted=response.status>=200 && response.status<300;
+        const auto range=response.header("Content-Range");auto slash=range.find('/');
+        if(slash!=range.npos)total=std::strtoull(range.c_str()+slash+1,nullptr,10);
+        else if(response.status==200 && response.content_length>0)total=uint64_t(response.content_length);
+        const auto type=lower(response.content_type);
+        if(type.find("text/html")!=std::string::npos || type.find("application/json")!=std::string::npos)accepted=false;
+        return accepted;
+    },[&](const uint8_t* data,size_t size){
+        bytes+=size;
+        if(prefix.size()<256u*1024u)prefix.append(reinterpret_cast<const char*>(data),std::min(size,256u*1024u-prefix.size()));
+        capped=bytes>=1024u*1024u || (bytes>=64u*1024u && C::now()-started>=std::chrono::milliseconds(900));
+        return !capped;
+    },&error);
+    const double elapsed=std::max(.001,std::chrono::duration<double>(C::now()-started).count());
+    q.latency_ms=int(elapsed*1000);q.sampled_bytes=bytes;
+    q.playable=accepted && status>=200 && status<300 && bytes>0 && (error.empty() || capped);
+    if(q.playable){
+        q.speed_bps=uint64_t(double(bytes)*8/elapsed);
+        if(!q.width || !q.height)sample_resolution(prefix,q.width,q.height);
+        if(!q.bitrate_bps && stream.sample_seconds>0 && stream.sample_seconds<3600 && total>0){
+            q.bitrate_bps=uint64_t(double(total)*8/stream.sample_seconds);q.bitrate_estimated=true;
+        }
+        q.note=q.width && q.height ? "" : "分辨率未知";
+    } else q.note=error.empty()?"测速失败":error;
+    return q;
 }
 } // namespace jy

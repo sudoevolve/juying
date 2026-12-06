@@ -1,6 +1,6 @@
 #pragma once
-#define JY_VERSION "0.2.4"
-#define JY_VERSION_RESOURCE 0,2,4,0
+#define JY_VERSION "0.2.5"
+#define JY_VERSION_RESOURCE 0,2,5,0
 #define JY_REPO "sudoevolve/juying"
 #define JY_RELEASES_URL "https://github.com/" JY_REPO "/releases/latest"
 #define JY_RELEASES_API "https://api.github.com/repos/" JY_REPO "/releases/latest"

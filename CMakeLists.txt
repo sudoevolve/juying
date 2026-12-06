@@ -71,6 +71,11 @@ else()
 endif()
 
 add_executable(jyversioncheck EXCLUDE_FROM_ALL tools/version_check.cpp)
+add_executable(jyqualitycheck EXCLUDE_FROM_ALL tools/quality_check.cpp src/stream.cpp src/net_common.cpp)
+target_include_directories(jyqualitycheck PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(MSVC)
+    target_compile_options(jyqualitycheck PRIVATE /utf-8 /EHsc /W3)
+endif()
 target_include_directories(jyversioncheck PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 if(MSVC)
     target_compile_options(jyversioncheck PRIVATE /utf-8 /W3)
@@ -89,6 +94,20 @@ if(MSVC)
 endif()
 
 if(WIN32)
+# Actual shared UI capture and profiling, using an isolated data directory.
+add_executable(jyuicheck EXCLUDE_FROM_ALL tools/ui_check.cpp ${JY_CORE} src/net_win.cpp)
+target_include_directories(jyuicheck PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(jyuicheck PRIVATE AINO_RENDER_DIAGNOSTICS)
+option(JY_DIAGNOSTIC_SCALAR "Disable explicit SIMD in diagnostic targets (not an ARM emulation)" OFF)
+if(JY_DIAGNOSTIC_SCALAR)
+    target_compile_definitions(jyuicheck PRIVATE AINO_DISABLE_SIMD)
+endif()
+if(MSVC)
+    target_compile_options(jyuicheck PRIVATE /utf-8 /EHsc /W3)
+endif()
+target_link_libraries(jyuicheck PRIVATE
+    user32 gdi32 ole32 oleaut32 windowscodecs winhttp shell32 advapi32 uuid dwmapi ws2_32)
+
 # 手动运行的无窗口渲染回归/基准，避免普通打包重复编译单头实现。
 add_executable(jyrendercheck EXCLUDE_FROM_ALL tools/render_check.cpp)
 target_include_directories(jyrendercheck PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -97,6 +116,20 @@ if(MSVC)
 endif()
 target_link_libraries(jyrendercheck PRIVATE
     user32 gdi32 ole32 oleaut32 windowscodecs shell32 advapi32 uuid dwmapi)
+
+# Optional host correctness check of the ARM64 kernels via SIMDe. Not a speed
+# measurement and not shipped; the Android build uses the NDK's real arm_neon.h.
+set(JY_SIMDE_INCLUDE_DIR "" CACHE PATH "Directory containing simde/arm/neon.h")
+if(JY_SIMDE_INCLUDE_DIR)
+    add_executable(jyrendercheck_neon EXCLUDE_FROM_ALL tools/render_check.cpp)
+    target_include_directories(jyrendercheck_neon PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${JY_SIMDE_INCLUDE_DIR})
+    target_compile_definitions(jyrendercheck_neon PRIVATE AINO_TEST_NEON AINO_TEST_RGBA)
+    if(MSVC)
+        target_compile_options(jyrendercheck_neon PRIVATE /utf-8 /EHsc /W3)
+    endif()
+    target_link_libraries(jyrendercheck_neon PRIVATE
+        user32 gdi32 ole32 oleaut32 windowscodecs shell32 advapi32 uuid dwmapi)
+endif()
 
 # 开发期诊断台：不走 GUI，直接跑「列表 → 详情 → 直链探活」
 add_executable(jyprobe

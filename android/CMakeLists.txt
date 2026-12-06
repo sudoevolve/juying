@@ -106,3 +106,10 @@ target_link_libraries(main PRIVATE ${ANDROID_LIB} ${LOG_LIB})
 
 # Release 下去符号减体积
 target_link_options(main PRIVATE -Os -s)
+
+# Device-only input regression; excluded from APK builds.
+add_executable(jytouchcheck EXCLUDE_FROM_ALL ${AINO_ROOT}/tools/android_touch_check.cpp)
+target_include_directories(jytouchcheck PRIVATE ${AINO_ROOT} ${FT_SOURCE_DIR}/include)
+target_compile_options(jytouchcheck PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(jytouchcheck PRIVATE -Wl,--gc-sections)
+target_link_libraries(jytouchcheck PRIVATE ${ANDROID_LIB} ${LOG_LIB})

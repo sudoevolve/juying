@@ -9,6 +9,7 @@
 #include "platform.h"
 #include "text.h"
 #include "version.h"
+#include "image_blend.h"
 
 namespace jy {
 using aino::Color;
@@ -23,7 +24,7 @@ struct BackdropTransition {
     std::shared_ptr<aino::Image> target, from;
     aino::Image frame;
     float started = -10;
-    const aino::Image& sample(std::shared_ptr<aino::Image> next, float now) {
+    const aino::Image& sample(std::shared_ptr<aino::Image> next, float now, bool original = false) {
         if (next && target != next) {
             from = frame.pixels.empty() ? target : std::make_shared<aino::Image>(frame);
             target = std::move(next);
@@ -39,8 +40,13 @@ struct BackdropTransition {
         frame.height = target->height;
         frame.pixels.resize(target->pixels.size());
         const int a = int((t * t * (3 - 2 * t)) * 256);
-        for (size_t i = 0; i < frame.pixels.size(); ++i)
-            frame.pixels[i] = uint8_t((int(from->pixels[i]) * (256 - a) + int(target->pixels[i]) * a + 128) >> 8);
+#ifdef AINO_RENDER_DIAGNOSTICS
+        if (original) {
+            for (size_t i = 0; i < frame.pixels.size(); ++i)
+                frame.pixels[i] = uint8_t((int(from->pixels[i])*(256-a) + int(target->pixels[i])*a + 128)>>8);
+        } else
+#endif
+        crossfade_rgba(from->pixels.data(), target->pixels.data(), frame.pixels.data(), frame.pixels.size(), unsigned(a));
         return frame;
     }
 };
@@ -223,7 +229,21 @@ struct View {
         return !img && backdrop && !v.backdrop.empty() ? app.posters.get(v.pic, w, h, rpx) : img;
     }
     void poster(const Vod& v, Rect r, Vec2 fixed = {}, bool border = true) {
-        if (auto img = image(v, r, false, fixed, 10.f)) ui.draw_image(*img, r);
+        if (auto img = image(v, r, false, fixed, 10.f)) {
+            Rect pixels = r;
+            const float dpi = ui.dpi_scale();
+            // The cache rounds to whole physical pixels. At fractional density
+            // (e.g. Android 400dpi = 2.5), mapping it back to the unrounded box
+            // accidentally resamples every cover on every frame. Preserve the
+            // cache's natural size and align X; keep Y fractional for smooth scroll.
+            // Actual resizes (the detail poster flight) still use bilinear sampling.
+            if (std::fabs(img->width-r.w*dpi) <= .51f && std::fabs(img->height-r.h*dpi) <= .51f) {
+                pixels.x = std::round(r.x*dpi)/dpi;
+                pixels.w = float(img->width)/dpi;
+                pixels.h = float(img->height)/dpi;
+            }
+            ui.draw_image(*img, pixels);
+        }
         else {
             ui.fill_rect_grad(r, th.control_bg, th.card_bg, 10);
             text(v.name.empty() ? "聚影" : v.name, r.inset(10), 12, th.label2, 500, true);
@@ -234,19 +254,29 @@ struct View {
         ui.push_clip(r);
         auto img = image(v, r, true);
         const aino::Image* picture = img.get();
-        if (blend) picture = &blend->sample(img, ui.time());
+        if (blend) picture = &blend->sample(img, ui.time()
+#ifdef AINO_RENDER_DIAGNOSTICS
+            , st.diagnostic_original_blend
+#endif
+        );
         Transform cam;
         cam.origin = {r.cx(), r.cy()};
         cam.translate = {0, parallax};
-        cam.scale = 1 + (blend ? .025f * (1 - unit((ui.time() - blend->started) / .52f)) : 0);
+        // Keep the backdrop at its cached physical size. Even a 2.5% arrival zoom
+        // turns a row copy into full bilinear resampling for the whole hero.
+        // The crossfade and parallax still provide the transition.
+#ifdef AINO_RENDER_DIAGNOSTICS
+        if (st.diagnostic_original_effects)
+            cam.scale = 1 + (blend ? .025f * (1 - unit((ui.time() - blend->started) / .52f)) : 0);
+#endif
         ui.push_transform(cam);
         if (picture && !picture->pixels.empty()) ui.draw_image(*picture, r);
         else ui.fill_rect_grad(r, th.control_bg, th.window_bg, 0);
         ui.pop_transform();
         if (blend && img && ui.time() - blend->started < .52f) repaint();
-        const Color edge = cinematic ? Color::hex(0x0B0C0E) : th.window_bg;
-        ui.fill_rect(r, edge.with_alpha(cinematic ? 72 : 170), 0);
-        ui.fill_rect_grad(r, edge.with_alpha(cinematic ? 20 : 80), edge.with_alpha(245), 0);
+        const Color edge = cinematic && th.is_dark() ? Color::hex(0x0B0C0E) : th.window_bg;
+        ui.fill_rect(r, edge.with_alpha(cinematic ? (th.is_dark()?72:136) : 170), 0);
+        ui.fill_rect_grad(r, edge.with_alpha(cinematic ? (th.is_dark()?20:96) : 80), edge.with_alpha(245), 0);
         ui.fill_rect_grad(Rect(r.x, r.bottom() - 64, r.w, 64), th.window_bg.with_alpha(0), th.window_bg, 0);
         ui.pop_clip();
     }
@@ -262,7 +292,9 @@ struct View {
         st.morph = {true, false, from, st.morph.last_detail_poster, from, v.pic, v.name, ui.time()};
         st.auto_play_key.clear();
         if (play && !v.routes.empty()) {
-            app.go(Page::Detail); app.cur = v; app.detail_loading = false; app.detail_route = app.cur_route = 0; app.play(0, 0);
+            if(v.src.rfind("kz:",0)==0){app.open_detail(v);st.auto_play_key=v.src+"|"+v.id;}
+            else if(app.channel==3 || v.type_name.find("动漫")!=std::string::npos || v.type_name.find("动画")!=std::string::npos)app.open_editorial(v,true);
+            else {app.go(Page::Detail); app.cur = v; app.detail_loading = false; app.detail_route = app.cur_route = 0; app.refresh_quality(true);}
         } else if (v.id.empty() || v.src == "douban" || v.src == "bangumi" || v.src == "chart") app.open_editorial(v, play);
         else { app.open_detail(v); if (play) st.auto_play_key = v.src + "|" + v.id; }
         repaint();
@@ -274,7 +306,7 @@ struct View {
     void finish_play_intent() {
         if (st.auto_play_key.empty()) return;
         if (app.page != Page::Detail || st.auto_play_key != app.cur.src + "|" + app.cur.id) st.auto_play_key.clear();
-        else if (!app.detail_loading) { st.auto_play_key.clear(); if (!app.cur.routes.empty()) app.play(0, 0); }
+        else if (!app.detail_loading && !app.quality_busy) { st.auto_play_key.clear(); if (!app.cur.routes.empty()) app.play(app.detail_route, 0); }
     }
     template<class T> Vod library_item(const T& item) { Vod v; v.src = item.src; v.id = item.id; v.name = item.name; v.pic = item.pic; return v; }
     void resume(const Hist& h, Rect from) {
@@ -282,10 +314,10 @@ struct View {
         else if (!h.url.empty() && h.src.rfind("kz:", 0) != 0) app.play_url_direct(h.url, h.name + " " + h.ep);
         else open(library_item(h), from, true);
     }
-    void empty(float y, bool busy, const std::string& note, std::function<void()> retry = {}) {
+    void empty(float y, bool busy, const std::string& note, std::function<void()> retry = {}, int rows = 2) {
         if (busy) {
             const Color c = th.label.with_alpha(uint8_t(14 + 6 * std::sin(ui.time() * 2.8f)));
-            for (int i = 0; i < grid.cols * 2; ++i) {
+            for (int i = 0; i < grid.cols * rows; ++i) {
                 Rect r(pad + i % grid.cols * (grid.width + grid.gap), y + i / grid.cols * (grid.height + grid.gap), grid.width, grid.poster);
                 if (visible(r)) ui.fill_rect(r, c, 10);
             }
@@ -368,7 +400,7 @@ struct View {
             }
             return;
         }
-        const bool photo = app.page == Page::Home && app.channel == 0 && st.last_offset < 70;
+        const bool photo = th.is_dark() && app.page == Page::Home && app.channel == 0 && st.last_offset < 70;
         const Rect r(0, 0, area.w, bar);
         ui.backdrop_blur(r, 0, 16);
         panel(r, (photo ? Color::hex(0x0B0C0E) : th.window_bg).with_alpha(photo ? 126 : 238), 0);
@@ -419,11 +451,11 @@ struct View {
         const Rect seed(r.x + 20, r.y + 16, best ? 114.f : 90.f, best ? 171.f : 135.f);
         if (best) poster(v, seed);
         const float x = best ? seed.right() + 24 : r.x + 24, w = r.right() - x - 24;
-        text(v.name, Rect(x, r.y + 24, w, 34), 26, best ? th.label : Color::white(), 600, false, true);
-        text(metadata(v), Rect(x, r.y + 65, w, 24), 13, best ? th.label2 : Color(242, 244, 247, 205));
+        text(v.name, Rect(x, r.y + 24, w, 34), 26, best || !th.is_dark() ? th.label : Color::white(), 600, false, true);
+        text(metadata(v), Rect(x, r.y + 65, w, 24), 13, best || !th.is_dark() ? th.label2 : Color(242, 244, 247, 205));
         for (int i = 0; i < 2; ++i)
             if (button(i ? "详情" : "播放", Rect(x + i * 102, r.y + 108, i ? 74.f : 92.f, 36), part(id("feature"), i),
-                i ? SystemIcon::Info : SystemIcon::Play, i == 0, !best)) open(v, seed, i == 0);
+                i ? SystemIcon::Info : SystemIcon::Play, i == 0, !best && th.is_dark())) open(v, seed, i == 0);
     }
     void hero(Rect r) {
         if (!visible(r)) {
@@ -431,8 +463,12 @@ struct View {
             return;
         }
         if (app.hero_slides.empty()) {
+            // The hero owns one skeleton row. Also clip it before the 16px
+            // overlap reserved for Continue watching and the following shelves.
+            ui.push_clip(Rect(r.x,r.y,r.w,std::max(0.f,r.h-16)));
             scene(Vod{}, r, true);
-            empty(r.y + 180, app.shelf_busy[0], "精选影片暂不可用", [&] { app.load_shelf(0, true); });
+            empty(r.y + 180, app.shelf_busy[0], "精选影片暂不可用", [&] { app.load_shelf(0, true); },1);
+            ui.pop_clip();
             return;
         }
         const int n = std::min(5, int(app.hero_slides.size()));
@@ -467,15 +503,15 @@ struct View {
         const float x = pad + (narrow ? 0 : 8), y = r.bottom() - (narrow ? 194 : 234) + (1 - t) * 10;
         const float width = std::min(cw, narrow ? cw : 600.f);
         text("JUYING ORIGINAL SELECTION", Rect(x, y, width, 20), 11, Color::hex(0xE2B659), 600);
-        text(v.name, Rect(x, y + 26, width, narrow ? 44.f : 58.f), narrow ? 30.f : 46.f, Color::white(), 600, false, true);
-        text(metadata(v), Rect(x, y + (narrow ? 74 : 90), width, 24), 13, Color(242, 244, 247, 212));
+        text(v.name, Rect(x, y + 26, width, narrow ? 44.f : 58.f), narrow ? 30.f : 46.f, th.label, 600, false, true);
+        text(metadata(v), Rect(x, y + (narrow ? 74 : 90), width, 24), 13, th.label2);
         for (int i = 0; i < 2; ++i)
             if (button(i ? "影片详情" : "立即播放", Rect(x + i * 128, y + (narrow ? 108 : 126), i ? 102.f : 118.f, 40),
-                part(id("hero.action"), i), i ? SystemIcon::Info : SystemIcon::Play, i == 0, true)) open(v, Rect(x, y, 160, 240), i == 0);
+                part(id("hero.action"), i), i ? SystemIcon::Info : SystemIcon::Play, i == 0, th.is_dark())) open(v, Rect(x, y, 160, 240), i == 0);
         if (n > 1 && (paused || narrow)) {
             for (int i = 0; i < 2; ++i)
                 if (button("", Rect(i ? r.right() - 50 : r.x + 16, r.y + (narrow ? 110 : 170), 34, 40), part(id("hero.arrow"), i),
-                    i ? SystemIcon::Next : SystemIcon::Prev, false, true)) change(st.hero_idx + (i ? 1 : -1));
+                    i ? SystemIcon::Next : SystemIcon::Prev, false, th.is_dark())) change(st.hero_idx + (i ? 1 : -1));
         }
         float xthumb = narrow ? r.cx() - n * 12 : r.right() - pad - n * 74 - 32;
         for (int i = 0; i < n; ++i) {
@@ -996,6 +1032,46 @@ struct View {
             if (tap(b)) { if (e.is_dir) app.cloud_open_folder(e.id, e.name); else app.cloud_play(e); return; }
         }
     }
+    std::string quality_metrics(const StreamQuality& q) {
+        char bitrate[48],speed[48];
+        if(q.bitrate_bps)std::snprintf(bitrate,sizeof bitrate,"%s%.2f Mbps",q.bitrate_estimated?"约 ":"",double(q.bitrate_bps)/1000000.0);
+        else std::snprintf(bitrate,sizeof bitrate,"码率未知");
+        if(q.speed_bps)std::snprintf(speed,sizeof speed,"%.2f MB/s",double(q.speed_bps)/8.0/1048576.0);
+        else std::snprintf(speed,sizeof speed,"速度未知");
+        return (q.width && q.height ? std::to_string(q.width)+"×"+std::to_string(q.height) : "分辨率未知")+" · "+bitrate+" · "+speed;
+    }
+    bool source_choices(float y,float height) {
+        const Rect box(pad,y,cw,height);
+        panel(box,th.card_bg);
+        text("播放源",Rect(pad+14,y+10,90,28),16,th.label,600);
+        if(button("自动优选",Rect(pad+104,y+10,88,28),id("quality.auto"),SystemIcon::Count,false,false,!app.quality_manual))
+            {app.select_quality_source(-1);return true;}
+        if(button("重新测速",Rect(pad+cw-104,y+10,90,28),id("quality.retry"))){app.refresh_quality();return true;}
+        const int count=int(app.source_options.size());
+        st.source_list_first=std::clamp(st.source_list_first,0,std::max(0,count-1));
+        float top=y+48;
+        const int end=std::min(count,st.source_list_first+6);
+        for(int i=st.source_list_first;i<end;++i,top+=78){
+            const auto& option=app.source_options[size_t(i)];
+            const Rect row(pad+12,top,cw-24,70);
+            if(!visible(row))continue;
+            const bool selected=app.selected_option==i;
+            panel(row,selected?th.yellow.with_alpha(22):th.control_bg,8);
+            const std::string route=option.vod.routes[size_t(option.route)].name;
+            text((selected?"✓ ":"")+option.label+" · "+route,Rect(row.x+10,row.y+4,row.w-20,22),12.5f,selected?th.yellow:th.label,500);
+            text(quality_metrics(option.quality),Rect(row.x+10,row.y+26,row.w-20,20),11.5f,th.label2);
+            const std::string note=option.quality.playable ? "采样 "+option.episode+" · 探测 "+std::to_string(option.quality.latency_ms)+" ms" : "测速未通过 · 可点选后手动尝试";
+            text(note,Rect(row.x+10,row.y+47,row.w-20,18),10.5f,option.quality.playable?th.label3:th.orange);
+            if(tap(row)){app.select_quality_source(i);st.reset_scroll=true;return true;}
+        }
+        if(!count){text(app.quality_busy?"正在匹配影片并探测线路…":"暂无候选源，点击重新测速",Rect(pad+14,top,cw-28,36),12,th.label3);top+=78;}
+        if(count>6){
+            if(button("上一页",Rect(pad+14,top+2,76,28),id("quality.prev")))st.source_list_first=std::max(0,st.source_list_first-6);
+            text(std::to_string(st.source_list_first+1)+"–"+std::to_string(end)+" / "+std::to_string(count),Rect(pad+96,top,cw-192,30),12,th.label3,400,true);
+            if(button("下一页",Rect(pad+cw-90,top+2,76,28),id("quality.next")))st.source_list_first=std::min(std::max(0,count-6),st.source_list_first+6);
+        }
+        return false;
+    }
     void detail() {
         const auto& v = app.cur;
         const std::string key = v.src + "|" + v.id + "|" + v.name;
@@ -1016,8 +1092,12 @@ struct View {
         const Style prose = Style().font(13.5f).wrap_text().top().line_spacing(5);
         const float full = ui.text_height(v.content, sw, prose), line = ui.line_height(13.5f) + 5;
         const float synopsis_h = std::min(full, line * (st.detail_expanded ? 8 : 3));
-        const float actions = iy + (narrow ? ph + 14 : 126), synopsis = actions + 96;
-        const float episodes = std::max(iy + ph + 34, synopsis + synopsis_h + (full > 3 * line ? 26 : 0) + 50);
+        const bool quality_shown=app.quality_busy || !app.source_options.empty() || !app.quality_note.empty();
+        const float quality_h=quality_shown?72.f:0.f;
+        const float picker_h=st.source_picker_open ? 60.f+78.f*float(std::max(1,std::min(6,int(app.source_options.size()))))+(app.source_options.size()>6?38.f:0.f) : 0.f;
+        const float actions = iy + (narrow ? ph + 14 : 126), synopsis = actions + 96 + quality_h;
+        const float source_y=std::max(iy + ph + 34, synopsis + synopsis_h + (full > 3 * line ? 26 : 0) + 50);
+        const float episodes=source_y+(picker_h>0?picker_h+22:0);
         const float offset = scroll(episodes + 158 + float((end - start + cols - 1) / cols) * 52 + 64);
         scene(v, Rect(0, -offset, area.w, narrow ? 300 : 460), false, offset * .35f);
         if (narrow && button("", Rect(12, 8 - offset, 34, 34), id("detail.back"), SystemIcon::Prev)) back();
@@ -1049,13 +1129,23 @@ struct View {
         if (play_ep + 1 < count && button("下一集", Rect(sx + play_w + 10, by, 84, 40), id("detail.next"))) app.play(route, play_ep + 1);
         const bool fav = app.is_fav(v.src, v.id);
         if (button(fav ? "已收藏" : "收藏", Rect(sx, by + 48, 80, 34), id("detail.fav"), fav ? SystemIcon::Check : SystemIcon::Plus)) app.toggle_fav(v);
-        if (button(app.detail_loading ? "搜索中" : "换源", Rect(sx + 88, by + 48, 74, 34), id("detail.source"))) {
-            app.switch_detail_source();
+        if (!starts_with(v.src,"kz:") && button(app.detail_loading ? "搜索中" : "换源", Rect(sx + 88, by + 48, 74, 34), id("detail.source"))) {
+            st.source_picker_open=!st.source_picker_open;st.source_list_first=0;
+            if(st.source_picker_open && !app.quality_busy && app.source_options.empty())app.refresh_quality();
             return;
         }
         std::string source = app.source_label(v.src);
         for (const auto& s : app.sources) if (s.key == v.src) source += " · " + (s.latency_ms > 0 ? std::to_string(s.latency_ms) + " ms" : s.alive ? "在线" : "待测速");
         text(source + (app.detected_player.empty() ? "" : " · " + app.detected_player), Rect(sx + 170, by + 48, sw - 170, 34), 11.5f, th.label3);
+        if(quality_shown){
+            const float qy=by+94;
+            const std::string mode=app.quality_manual?"手动选源":"自动优选";
+            text(mode+(app.quality_busy?" · "+std::to_string(app.quality_done)+"/"+std::to_string(app.quality_total)+" 源":" · "+std::to_string(app.source_options.size())+" 条线路"),Rect(sx,qy,sw,22),12,th.yellow,500);
+            if(app.selected_option>=0 && app.selected_option<int(app.source_options.size()))
+                text(quality_metrics(app.source_options[size_t(app.selected_option)].quality),Rect(sx,qy+23,sw,22),11.5f,th.label2);
+            else text(app.quality_busy?"正在获取分辨率、码率和下载速度…":"所选线路尚无有效测速结果",Rect(sx,qy+23,sw,22),11.5f,th.label3);
+            text(app.quality_busy?"优先选择速度足够的最高画质，点击换源可手选":app.quality_note,Rect(sx,qy+46,sw,18),10.5f,th.label3);
+        }
         float sy = synopsis - offset;
         ui.push_clip(Rect(sx, sy, sw, synopsis_h));
         ui.draw_text(v.content, Rect(sx, sy, sw, full), th.label2, prose);
@@ -1066,12 +1156,16 @@ struct View {
             sy += 26;
         }
         text((v.director.empty() ? "" : "导演 " + v.director + " · ") + (v.actor.empty() ? "" : "主演 " + v.actor), Rect(sx, sy + 4, sw, 22), 12.5f, th.label3);
+        if(picker_h>0 && source_choices(source_y-offset,picker_h))return;
         float y = episodes - offset;
         text("选集", Rect(pad, y, cw, 28), 17, th.label, 600);
         if (count > 1 && button(st.detail_reverse_eps ? "倒序" : "正序", Rect(pad + cw - 60, y, 60, 28), id("episode.order"))) st.detail_reverse_eps = !st.detail_reverse_eps;
         if (rt && button(rt->name + (v.routes.size() > 1 ? " ›" : ""), Rect(pad + 66, y, std::min(180.f, cw - 136), 28), id("episode.route"))) {
             app.detail_route = (route + 1) % int(v.routes.size());
+            app.quality_manual=true;app.selected_option=-1;
+            for(size_t i=0;i<app.source_options.size();++i)if(app.source_options[i].vod.src==v.src && app.source_options[i].vod.id==v.id && app.source_options[i].route==app.detail_route){app.select_quality_source(int(i));break;}
             st.ep_range = 0;
+            return;
         }
         y += 38;
         if (chunks > 1) {
@@ -1276,7 +1370,12 @@ void draw_app(aino::Ui& ui, App& app, aino::Window& win, UiState& st) {
     }
     ui.clear(ui.theme().window_bg);
     const float enter = aino::easing::out_quint(unit((ui.time() - st.page_enter_t) / .28f));
-    Transform transform{{st.page_dir * (1 - enter) * 26, st.page_dir ? 0 : (1 - enter) * 14}, 1 - (1 - enter) * .008f, 0, {v.area.cx(), v.area.cy()}};
+    // Translation preserves the image renderer's 1:1 sampling path; a barely
+    // visible 0.8% page zoom used to resample every visible cover each frame.
+    Transform transform{{st.page_dir * (1 - enter) * 26, st.page_dir ? 0 : (1 - enter) * 14}, 1, 0, {v.area.cx(), v.area.cy()}};
+#ifdef AINO_RENDER_DIAGNOSTICS
+    if (st.diagnostic_original_effects) transform.scale = 1-(1-enter)*.008f;
+#endif
     const bool animate = app.page != Page::Detail && enter < 1;
     ui.push_clip(v.area);
     if (animate) ui.push_transform(transform);

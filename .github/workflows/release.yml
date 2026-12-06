@@ -32,11 +32,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          cmake --build build --config Release --target jyrendercheck jyversioncheck jyfeedcheck jydoubancheck
+          cmake --build build --config Release --target jyrendercheck jyversioncheck jyfeedcheck jydoubancheck jyqualitycheck
           ./build/Release/jyrendercheck.exe
           ./build/Release/jyversioncheck.exe
           ./build/Release/jyfeedcheck.exe
           ./build/Release/jydoubancheck.exe
+          ./build/Release/jyqualitycheck.exe
 
       - name: 打安装器
         run: python tools/make_installer.py --exe build/Release/juying.exe --out dist
@@ -75,10 +76,11 @@ jobs:
 
       - name: 版本回归
         run: |
-          cmake --build build --target jyversioncheck jyfeedcheck jydoubancheck
+          cmake --build build --target jyversioncheck jyfeedcheck jydoubancheck jyqualitycheck
           ./build/jyversioncheck
           ./build/jyfeedcheck
           ./build/jydoubancheck
+          ./build/jyqualitycheck
 
       - name: 打 deb
         run: |

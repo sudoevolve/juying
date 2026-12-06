@@ -24,6 +24,12 @@ struct Fav { std::string name, pic, src, id, year, remarks; };
 struct Hist { std::string name, src, id, pic, route, ep, url; long long ts = 0; };
 class PosterCache {
 public:
+    struct Metrics {
+        uint64_t requests = 0, hits = 0, submitted = 0, completed = 0;
+        uint64_t decode_us = 0, transform_us = 0, decoded_pixels = 0, resident_bytes = 0;
+        size_t pending = 0;
+    };
+    Metrics metrics() const;
     PosterCache(); ~PosterCache();
     std::shared_ptr<aino::Image> get(const std::string& url, int px_w, int px_h, float radius_px = -1.f);
     void clear(); int count() const;
@@ -39,6 +45,18 @@ public:
     std::vector<Source> sources;
     std::vector<Vod> items, results;
     Vod cur;
+    struct SourceOption {
+        Vod vod;
+        int route = 0;
+        std::string label, episode;
+        Stream stream;
+        StreamQuality quality;
+        long long checked_at = 0;
+    };
+    std::vector<SourceOption> source_options;
+    int selected_option = -1, quality_done = 0, quality_total = 0;
+    bool quality_busy = false, quality_manual = false;
+    std::string quality_note;
     std::vector<Fav> favs;
     std::vector<Hist> hist;
     std::vector<CloudAccount> cloud_accounts;
@@ -122,6 +140,8 @@ public:
     void open_detail(const Vod& v);
     void open_editorial(const Vod& v, bool auto_play = false) { match_sources(v, auto_play, false); }
     void refresh_detected_player(); void switch_detail_source();
+    void refresh_quality(bool auto_play = false);
+    void select_quality_source(int option); // -1 returns to automatic selection
     void play(int route, int ep);
     void play_url_direct(const std::string& url, const std::string& label);
     void toggle_fav(const Vod& v); void remove_fav(int index); void remove_hist(int index);
@@ -137,15 +157,20 @@ public:
     Source* current_source(); const Source* current_source() const;
     std::string source_label(const std::string& key) const;
 private:
-    struct Match; struct Playback; struct PlayHit; struct FeedBatch;
+    struct Match; struct Playback; struct PlayHit; struct FeedBatch; struct QualityScan;
     std::atomic<bool> stopping_{false};
     std::once_flag shutdown_once_;
-    std::unique_ptr<WorkerPool> pool_, saves_;
+    std::unique_ptr<WorkerPool> pool_, saves_, quality_pool_;
     StreamProxy proxy_;
     std::mutex proxy_mu_;
     int cloud_gen_ = 0, cloud_test_gen_ = 0, cloud_qr_gen_ = 0, kazumi_gen_ = 0;
     std::string cloud_play_account_;
     int probe_pending_ = 0, list_gen_ = 0, search_gen_ = 0, detail_gen_ = 0, play_gen_ = 0;
+    int quality_gen_ = 0;
+    bool quality_play_locked_ = false;
+    void reset_quality();
+    void choose_quality();
+    void finish_quality(const std::shared_ptr<QualityScan>& scan, bool timeout = false);
     int shelf_gen_[kShelfCount]{};
     bool probe_again_ = false;
     std::chrono::steady_clock::time_point shelf_retry_[kShelfCount]{};

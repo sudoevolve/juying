@@ -47,8 +47,20 @@ struct Stream {
     int kind = 0, ads_removed = 0; // kind: 0 unavailable, 1 media, 2 HTML/unknown.
     double ads_seconds = 0.0;
     std::string ad_evidence;
+    // Remote media/segment metadata, before local ad-filter playlist rewriting.
+    int width = 0, height = 0;
+    uint64_t bitrate_bps = 0;
+    std::string sample_url;
+    double sample_seconds = 0;
     bool ok() const { return kind == 1 && !url.empty(); }
 };
+struct StreamQuality {
+    bool playable = false, bitrate_estimated = false;
+    int width = 0, height = 0, latency_ms = -1;
+    uint64_t bitrate_bps = 0, speed_bps = 0, sampled_bytes = 0;
+    std::string note;
+};
+StreamQuality measure_stream_quality(const Stream& stream, int timeout_ms = 3500);
 void set_ad_filter_enabled(bool on);
 bool ad_filter_enabled();
 void set_playback_speed(float speed);

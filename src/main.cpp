@@ -6,6 +6,9 @@
 #include "app.h"
 #include "platform.h"
 #include "ui.h"
+#if defined(__ANDROID__)
+#include <android/window.h>
+#endif
 namespace {
 aino::Window* g_win = nullptr;
 jy::App g_app;
@@ -25,6 +28,9 @@ void run_window(aino::Window& win) {
 #if defined(__ANDROID__)
 static void juying_android_main(aino::detail::AndroidApp* app) {
     jy::platform_init(app->activity);
+    // Keep the UI visible while browsing/debugging. Android applies this only
+    // while this activity's window is visible; background apps don't hold a wake lock.
+    ANativeActivity_setWindowFlags(app->activity, AWINDOW_FLAG_KEEP_SCREEN_ON, 0);
     aino::WindowConfig cfg;
     cfg.title = "聚影";
     cfg.native_surface = app->window;

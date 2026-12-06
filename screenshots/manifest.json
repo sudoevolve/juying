@@ -1,0 +1,80 @@
+{
+  "renderer": "Windows shared CPU renderer / DirectWrite",
+  "mobile_images": "390x844 logical-pixel layout previews; not Android device captures",
+  "data": "public recommendation snapshot; detail episodes and search results are demo data",
+  "fixture_sha256": "e4bebfa980ff267762f6851919dadfef1a8a7e197679b5f37c6e715240233a8c",
+  "images": {
+    "home": [
+      1280,
+      800
+    ],
+    "home-dark": [
+      1280,
+      800
+    ],
+    "charts": [
+      1280,
+      800
+    ],
+    "search": [
+      1280,
+      800
+    ],
+    "detail-play": [
+      1280,
+      800
+    ],
+    "settings": [
+      1280,
+      800
+    ],
+    "mobile-home": [
+      390,
+      844
+    ],
+    "mobile-detail": [
+      390,
+      844
+    ],
+    "cloud": [
+      1280,
+      800
+    ],
+    "library": [
+      1280,
+      800
+    ],
+    "mobile-charts": [
+      390,
+      844
+    ],
+    "mobile-search": [
+      390,
+      844
+    ],
+    "mobile-cloud": [
+      390,
+      844
+    ],
+    "mobile-settings": [
+      390,
+      844
+    ],
+    "loading-history": [
+      1280,
+      800
+    ],
+    "mobile-loading-history": [
+      390,
+      844
+    ],
+    "source-quality": [
+      1280,
+      1000
+    ],
+    "mobile-source-quality": [
+      390,
+      844
+    ]
+  }
+}

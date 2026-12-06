@@ -14,6 +14,9 @@ struct HeroMorph {
     float start_t = -10.0f;
 };
 struct UiState {
+#ifdef AINO_RENDER_DIAGNOSTICS
+    bool diagnostic_original_effects = false, diagnostic_original_blend = false;
+#endif
     int lib_tab = 0, anime_mode = 0, search_filter = 0, ep_range = 0;
     int applied_theme = -1;
     std::string new_name, new_api;
@@ -28,6 +31,8 @@ struct UiState {
     std::unordered_map<size_t, bool> cloud_subtitles;
     float search_due = -1.0f;
     bool detail_expanded = false, detail_reverse_eps = false;
+    bool source_picker_open = false;
+    int source_list_first = 0;
     std::string detail_key, auto_play_key;
     int hero_idx = 0, prev_hero_idx = 0, hero_dir = 1;
     float hero_switch_t = -10.0f, hero_auto_t = 0.0f, hero_pause_t = -1.0f;

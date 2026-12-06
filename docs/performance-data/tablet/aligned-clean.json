@@ -1,0 +1,161 @@
+{
+  "home_idle": {
+    "frames": 0
+  },
+  "home_scroll": {
+    "frames": 190,
+    "total_us": {
+      "median": 30683.5,
+      "p95": 46535
+    },
+    "ui_us": {
+      "median": 24414.0,
+      "p95": 40654
+    },
+    "image_us": {
+      "median": 7533.5,
+      "p95": 16927
+    },
+    "blur_us": {
+      "median": 6516.5,
+      "p95": 10131
+    },
+    "fill_us": {
+      "median": 2318.0,
+      "p95": 4525
+    },
+    "text_us": {
+      "median": 925.5,
+      "p95": 1353
+    },
+    "shadow_us": {
+      "median": 1958.5,
+      "p95": 4928
+    },
+    "copy_us": {
+      "median": 2707.5,
+      "p95": 3089
+    },
+    "lock_us": {
+      "median": 1580.0,
+      "p95": 1928
+    },
+    "post_us": {
+      "median": 1933.0,
+      "p95": 2157
+    },
+    "rows_px": {
+      "median": 4038438.0,
+      "p95": 5192525
+    },
+    "scaled_px": {
+      "median": 0.0,
+      "p95": 69960
+    },
+    "scaled_pixel_fraction": 0.007095661434159833
+  },
+  "charts_load": {
+    "frames": 29,
+    "total_us": {
+      "median": 18272,
+      "p95": 35633
+    },
+    "ui_us": {
+      "median": 11493,
+      "p95": 28698
+    },
+    "image_us": {
+      "median": 0,
+      "p95": 4213
+    },
+    "blur_us": {
+      "median": 6311,
+      "p95": 9230
+    },
+    "fill_us": {
+      "median": 2282,
+      "p95": 5285
+    },
+    "text_us": {
+      "median": 122,
+      "p95": 973
+    },
+    "shadow_us": {
+      "median": 0,
+      "p95": 0
+    },
+    "copy_us": {
+      "median": 2595,
+      "p95": 2906
+    },
+    "lock_us": {
+      "median": 1580,
+      "p95": 3327
+    },
+    "post_us": {
+      "median": 1851,
+      "p95": 2241
+    },
+    "rows_px": {
+      "median": 0,
+      "p95": 3815056
+    },
+    "scaled_px": {
+      "median": 0,
+      "p95": 0
+    },
+    "scaled_pixel_fraction": 0.005175281095056621
+  },
+  "charts_scroll": {
+    "frames": 211,
+    "total_us": {
+      "median": 30900,
+      "p95": 46312
+    },
+    "ui_us": {
+      "median": 24579,
+      "p95": 40308
+    },
+    "image_us": {
+      "median": 8134,
+      "p95": 17168
+    },
+    "blur_us": {
+      "median": 6359,
+      "p95": 7873
+    },
+    "fill_us": {
+      "median": 1966,
+      "p95": 2998
+    },
+    "text_us": {
+      "median": 841,
+      "p95": 1161
+    },
+    "shadow_us": {
+      "median": 2433,
+      "p95": 5425
+    },
+    "copy_us": {
+      "median": 2729,
+      "p95": 3158
+    },
+    "lock_us": {
+      "median": 1633,
+      "p95": 1922
+    },
+    "post_us": {
+      "median": 1944,
+      "p95": 2187
+    },
+    "rows_px": {
+      "median": 4069712,
+      "p95": 4291616
+    },
+    "scaled_px": {
+      "median": 0,
+      "p95": 0
+    },
+    "scaled_pixel_fraction": 0.0
+  }
+}

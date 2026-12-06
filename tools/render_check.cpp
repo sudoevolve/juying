@@ -1,6 +1,8 @@
 // CPU 渲染回归：用标量双线性参考核校验快路径，不依赖窗口或网络。
 #define AINO_IMPLEMENTATION
+#define AINO_RENDER_DIAGNOSTICS
 #include <aino.hpp>
+#include "src/image_blend.h"
 
 #include <chrono>
 #include <cstdio>
@@ -170,6 +172,39 @@ bool check_blend_rows() {
     return true;
 }
 
+bool check_crossfade() {
+    // Every weight and every byte pair, including unaligned buffers and a tail.
+    std::vector<uint8_t> a(65539), b(a.size()), out(a.size());
+    for (size_t i = 0; i < a.size(); ++i) { a[i] = uint8_t(i); b[i] = uint8_t(i>>8); }
+    for (unsigned weight = 0; weight <= 256; ++weight) {
+        jy::crossfade_rgba(a.data()+1,b.data()+1,out.data()+1,a.size()-1,weight);
+        for (size_t i = 1; i < a.size(); ++i) {
+            const unsigned expected = (unsigned(a[i])*(256-weight)+unsigned(b[i])*weight+128)>>8;
+            if (out[i] != expected) { std::printf("FAIL crossfade weight=%u byte=%zu\n",weight,i); return false; }
+        }
+    }
+    return true;
+}
+
+bool check_blur() {
+    constexpr int w = 320, h = 220;
+    for (float radius : {0.f,11.25f,28.f}) for (float blur : {3.f,9.5f,16.f,40.f}) {
+        std::vector<uint8_t> actual(w*h*4),expected;
+        for (size_t i = 0; i < actual.size(); ++i) actual[i] = uint8_t(i*17+(i/19)*7);
+        expected = actual;
+        aino::Canvas a,b;
+        a.px = actual.data(); b.px = expected.data();
+        a.w = b.w = w; a.h = b.h = h; a.stride = b.stride = w*4;
+        a.set_clip(8,12,w-5,h-9); b.set_clip(8,12,w-5,h-9);
+        const aino::Rect rect(-3.25f,8.5f,260.25f,175.5f);
+        aino::detail::blur_backdrop(a,rect,radius,blur);
+        aino::detail::blur_backdrop(b,rect,radius,blur,true);
+        if (actual != expected) { std::puts("FAIL separable blur output differs"); return false; }
+    }
+    std::puts("PASS 12 blur cases pixel-identical to original interpolation");
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -178,6 +213,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (!check_blend_rows()) return 3;
+    if (!check_crossfade()) return 4;
+    if (!check_blur()) return 5;
     int count = 0;
     for (float dpi : {1.f, 1.25f, 1.5f, 2.f}) {
         for (bool alpha : {false, true}) {
@@ -206,5 +243,5 @@ int main(int argc, char** argv) {
     if (ui.request_next_frame() || !ui.request_animation_frame() || frames != 1) return 2;
     ui.end_frame();
     std::printf("PASS %d image cases and animation scheduling\n", count);
-    benchmark();
+    if (!(argc == 2 && std::strcmp(argv[1], "--check-only") == 0)) benchmark();
 }

@@ -1,0 +1,977 @@
+[
+  [
+    {
+      "id": "douban:35235320",
+      "name": "两京十五日",
+      "pic": "https://img2.doubanio.com/view/photo/m_ratio_poster/public/p2937593221.jpg",
+      "backdrop": "https://img9.doubanio.com/view/photo/l/public/p2932821264.jpg",
+      "year": "2026",
+      "type": "中国大陆 · 剧情 古装",
+      "score": 6.6
+    },
+    {
+      "id": "douban:36449466",
+      "name": "此刻的生活",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937989359.jpg",
+      "backdrop": "https://img3.doubanio.com/view/photo/l/public/p2933520892.jpg",
+      "year": "2026",
+      "type": "中国大陆 · 剧情",
+      "score": 0
+    },
+    {
+      "id": "douban:37806882",
+      "name": "我的有罪之人",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2935797899.jpg",
+      "backdrop": "https://img3.doubanio.com/view/photo/l/public/p2937474543.jpg",
+      "year": "2026",
+      "type": "韩国 · 剧情 喜剧 爱情",
+      "score": 8.4
+    },
+    {
+      "id": "douban:36675942",
+      "name": "小城良方",
+      "pic": "https://img2.doubanio.com/view/photo/m_ratio_poster/public/p2936709341.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 剧情",
+      "score": 8.1
+    },
+    {
+      "id": "douban:36689621",
+      "name": "今天是太阳雨",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2935903589.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 剧情 爱情",
+      "score": 7.9
+    },
+    {
+      "id": "douban:35235327",
+      "name": "古乐风华录",
+      "pic": "https://img2.doubanio.com/view/photo/m_ratio_poster/public/p2922758741.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 奇幻 古装",
+      "score": 0
+    },
+    {
+      "id": "douban:37109676",
+      "name": "谷雨",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2936897680.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 剧情 悬疑 犯罪",
+      "score": 6.3
+    },
+    {
+      "id": "douban:36977822",
+      "name": "十万狂花入梦来",
+      "pic": "https://img2.doubanio.com/view/photo/m_ratio_poster/public/p2935866961.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 剧情 爱情 古装",
+      "score": 0
+    },
+    {
+      "id": "douban:37191789",
+      "name": "嫁金钗",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2936594583.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 剧情 爱情 古装",
+      "score": 6.7
+    },
+    {
+      "id": "douban:27296651",
+      "name": "不为人知的故事",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937833883.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 爱情 犯罪",
+      "score": 0
+    },
+    {
+      "id": "douban:37463990",
+      "name": "疾风劲草",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937884538.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 剧情 悬疑 犯罪",
+      "score": 0
+    },
+    {
+      "id": "douban:38356260",
+      "name": "宝珠",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2937533554.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 爱情 古装",
+      "score": 0
+    },
+    {
+      "id": "douban:37069670",
+      "name": "百日谎言",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2936004507.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "韩国 · 剧情 动作 悬疑",
+      "score": 8
+    },
+    {
+      "id": "douban:37296949",
+      "name": "蒸蒸日上",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2936476679.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 剧情 喜剧",
+      "score": 7.8
+    },
+    {
+      "id": "douban:37070173",
+      "name": "傲慢与偏见",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937070469.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "英国 · 剧情 爱情",
+      "score": 0
+    },
+    {
+      "id": "douban:36155236",
+      "name": "伟大的长征",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2936465959.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 剧情 历史 战争",
+      "score": 8.8
+    },
+    {
+      "id": "douban:30145677",
+      "name": "青春共体 第一季",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937427662.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 剧情 惊悚",
+      "score": 7.5
+    },
+    {
+      "id": "douban:36618936",
+      "name": "无声的回响",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2908208835.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 剧情 犯罪",
+      "score": 0
+    },
+    {
+      "id": "douban:36449295",
+      "name": "兰香如故",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2933527614.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 剧情 爱情 古装",
+      "score": 7.6
+    },
+    {
+      "id": "douban:37813694",
+      "name": "愚者之夜",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937815047.jpg",
+      "backdrop": "https://img9.doubanio.com/view/photo/l/public/p2937821144.jpg",
+      "year": "2026",
+      "type": "日本 · 剧情 科幻 动画",
+      "score": 7.5
+    },
+    {
+      "id": "douban:37235560",
+      "name": "Doctor X：白色黑手党时代",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2935916102.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "韩国 · 剧情",
+      "score": 8
+    }
+  ],
+  [
+    {
+      "id": "douban:37296243",
+      "name": "克里夫·布斯的惊险再冒险",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937172632.jpg",
+      "backdrop": "https://img3.doubanio.com/view/photo/l/public/p2937614318.jpg",
+      "year": "2026",
+      "type": "美国 · 剧情 喜剧 惊悚 犯罪",
+      "score": 7.7
+    },
+    {
+      "id": "douban:37383586",
+      "name": "童话继姐妹",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937894667.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 喜剧 动画 奇幻 冒险",
+      "score": 7.7
+    },
+    {
+      "id": "douban:36392039",
+      "name": "克拉拉与太阳",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2933765016.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "英国 美国 · 剧情 科幻",
+      "score": 6.5
+    },
+    {
+      "id": "douban:36338749",
+      "name": "萨娜",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2932570660.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "法国 · 剧情",
+      "score": 6.6
+    },
+    {
+      "id": "douban:37105480",
+      "name": "人人都爱比尔·埃文斯",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2934302618.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "英国 爱尔兰 · 传记",
+      "score": 6.2
+    },
+    {
+      "id": "douban:37862971",
+      "name": "守护星",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937626548.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 喜剧 爱情",
+      "score": 6.2
+    },
+    {
+      "id": "douban:36423237",
+      "name": "马登",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2936137087.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 传记 运动",
+      "score": 5.7
+    },
+    {
+      "id": "douban:37354866",
+      "name": "心犬相随",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2933001042.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "泰国 · 剧情 喜剧 爱情",
+      "score": 6.5
+    },
+    {
+      "id": "douban:36415264",
+      "name": "误杀瞒天记3",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937863248.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "印度 · 惊悚 犯罪",
+      "score": 7.2
+    },
+    {
+      "id": "douban:36871702",
+      "name": "社交清算",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2937741434.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 剧情 传记",
+      "score": 6.4
+    },
+    {
+      "id": "douban:37515883",
+      "name": "心乡迷踪",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2936441107.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 悬疑 惊悚",
+      "score": 5.8
+    },
+    {
+      "id": "douban:37806058",
+      "name": "寒夜怪谈",
+      "pic": "https://img2.doubanio.com/view/photo/m_ratio_poster/public/p2934346911.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 奇幻",
+      "score": 6.5
+    },
+    {
+      "id": "douban:34842493",
+      "name": "生息之地",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2918379379.jpg",
+      "backdrop": "",
+      "year": "2025",
+      "type": "中国大陆 · 剧情",
+      "score": 7.9
+    },
+    {
+      "id": "douban:37657706",
+      "name": "余命一年买男人",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2935853700.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "日本 · 剧情 爱情",
+      "score": 6.1
+    },
+    {
+      "id": "douban:37811556",
+      "name": "狗狗的完美圣诞节",
+      "pic": "https://img2.doubanio.com/view/photo/m_ratio_poster/public/p2937207031.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "加拿大 · 剧情",
+      "score": 6.6
+    },
+    {
+      "id": "douban:39016966",
+      "name": "小丑回魂：德里故事",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2937139054.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 恐怖 奇幻",
+      "score": 5.9
+    },
+    {
+      "id": "douban:37812480",
+      "name": "失控撞劫",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2937026866.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "西班牙 · 惊悚 犯罪",
+      "score": 6.3
+    },
+    {
+      "id": "douban:37305697",
+      "name": "蚊子杯：最后一役",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2935699033.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 剧情 历史 战争",
+      "score": 7.3
+    },
+    {
+      "id": "douban:37436785",
+      "name": "非常治疗师",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2935259056.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "阿根廷 · 喜剧",
+      "score": 6.2
+    },
+    {
+      "id": "douban:37660136",
+      "name": "偷天父子兵",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2936095806.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "法国 意大利 · 喜剧 动作 惊悚 犯罪",
+      "score": 5.7
+    },
+    {
+      "id": "douban:36806762",
+      "name": "鲸口脱险",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2935800697.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 剧情 惊悚 冒险",
+      "score": 6.1
+    }
+  ],
+  [
+    {
+      "id": "douban:37813694",
+      "name": "愚者之夜",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937815047.jpg",
+      "backdrop": "https://img9.doubanio.com/view/photo/l/public/p2937821144.jpg",
+      "year": "2026",
+      "type": "日本 · 剧情 科幻 动画",
+      "score": 7.5
+    },
+    {
+      "id": "douban:36912925",
+      "name": "火旺",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2938044898.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 动画 奇幻",
+      "score": 0
+    },
+    {
+      "id": "douban:37471475",
+      "name": "武动乾坤 第七季",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937880318.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 动作 动画 奇幻 冒险",
+      "score": 0
+    },
+    {
+      "id": "douban:37421775",
+      "name": "赛博朋克：边缘行者 第二季",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937474557.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "日本 美国 波兰 · 动作 科幻 动画 惊悚 犯罪 冒险",
+      "score": 5.6
+    },
+    {
+      "id": "douban:37923549",
+      "name": "FX战士久留美",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2935924656.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "日本 · 动画",
+      "score": 8
+    },
+    {
+      "id": "douban:38540867",
+      "name": "冰之城墙 第2季",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2935297047.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "日本 · 喜剧 爱情 动画",
+      "score": 8.5
+    },
+    {
+      "id": "douban:37193332",
+      "name": "学生会也有洞！",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2935222216.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "日本 · 喜剧 动画",
+      "score": 8.2
+    },
+    {
+      "id": "douban:37570011",
+      "name": "闹鬼酒店 第二季",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2935678255.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 喜剧 动画 恐怖",
+      "score": 8.6
+    },
+    {
+      "id": "douban:37426245",
+      "name": "药屋少女的呢喃 第三季",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2934974126.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "日本 · 动画",
+      "score": 8.3
+    },
+    {
+      "id": "douban:37352866",
+      "name": "黑色五叶草 第二季",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2936199034.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "日本 · 动画 奇幻 冒险",
+      "score": 9.1
+    },
+    {
+      "id": "douban:37937084",
+      "name": "你好、我是受心上人所托来做恋爱药的魔女。",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2935817685.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "日本 · 爱情 动画 奇幻",
+      "score": 7.2
+    },
+    {
+      "id": "douban:38396475",
+      "name": "乱马1/2 第三季",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2934383070.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "日本 · 动画",
+      "score": 8.8
+    },
+    {
+      "id": "douban:37317360",
+      "name": "青之芦苇 第二季",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2933571707.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "日本 · 动画 运动",
+      "score": 9.1
+    },
+    {
+      "id": "douban:38239691",
+      "name": "被流放的开挂魔术师讴歌随心所欲第二人生",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2935646070.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "日本 · 动画 奇幻 冒险",
+      "score": 7
+    },
+    {
+      "id": "douban:37322148",
+      "name": "极恶老大 第三季",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2935860552.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 剧情 喜剧 动画 冒险",
+      "score": 7
+    },
+    {
+      "id": "douban:37247391",
+      "name": "某暗部的少女共栖",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2930134572.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "日本 · 剧情 喜剧 科幻 动画",
+      "score": 7.8
+    },
+    {
+      "id": "douban:38067591",
+      "name": "怪兽8号 鸣海的日常",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2932848633.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "日本 · 动画",
+      "score": 7
+    },
+    {
+      "id": "douban:38221205",
+      "name": "七龙珠超：比鲁斯",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2935478803.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "日本 · 剧情 动作 动画",
+      "score": 8.4
+    },
+    {
+      "id": "douban:38349440",
+      "name": "登登登邓氏三宝",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2935646479.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 喜剧 动画",
+      "score": 7.3
+    },
+    {
+      "id": "douban:38444244",
+      "name": "怪奇物语：1985故事集 第二季",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2935705440.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 澳大利亚 · 科幻 动画 悬疑 恐怖 奇幻 冒险",
+      "score": 7.1
+    },
+    {
+      "id": "douban:37242516",
+      "name": "降世神通：七净土 第一季",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2935697789.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 动作 动画 冒险",
+      "score": 7.1
+    }
+  ],
+  [
+    {
+      "id": "douban:37100984",
+      "name": "后会友期",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2936933522.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 真人秀",
+      "score": 8.7
+    },
+    {
+      "id": "douban:37816990",
+      "name": "现在就出发 第四季",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2936261227.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 真人秀",
+      "score": 8
+    },
+    {
+      "id": "douban:39093441",
+      "name": "先出发再说",
+      "pic": "https://img2.doubanio.com/view/photo/m_ratio_poster/public/p2937941671.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 真人秀",
+      "score": 0
+    },
+    {
+      "id": "douban:38422419",
+      "name": "扯淡电影史",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937460613.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "英国 · 纪录片 真人秀",
+      "score": 8.5
+    },
+    {
+      "id": "douban:37817080",
+      "name": "花儿与少年 第八季",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2935688706.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 真人秀",
+      "score": 6.4
+    },
+    {
+      "id": "douban:38900231",
+      "name": "骑有此理 第四季",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937156700.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 真人秀",
+      "score": 0
+    },
+    {
+      "id": "douban:37662385",
+      "name": "魔鬼的计谋：死亡重启",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2936626237.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "韩国 · 真人秀",
+      "score": 8.6
+    },
+    {
+      "id": "douban:36722426",
+      "name": "恋爱兄妹2",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2937919685.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "韩国 · 爱情 真人秀",
+      "score": 0
+    },
+    {
+      "id": "douban:38645712",
+      "name": "喜人奇妙夜3",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2938004172.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 喜剧 真人秀",
+      "score": 0
+    },
+    {
+      "id": "douban:37303191",
+      "name": "克拉克森的农场 第五季",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2933231160.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "英国 · 喜剧 纪录片 真人秀",
+      "score": 9.6
+    },
+    {
+      "id": "douban:37817070",
+      "name": "脱口秀和Ta的朋友们 第三季",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2933494390.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 脱口秀",
+      "score": 7.3
+    },
+    {
+      "id": "douban:37815373",
+      "name": "地球超新鲜 第二季",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2933553320.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 真人秀",
+      "score": 7.4
+    },
+    {
+      "id": "douban:38993119",
+      "name": "奔跑吧·大湾区篇",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937626988.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 真人秀",
+      "score": 0
+    },
+    {
+      "id": "douban:38481989",
+      "name": "钢铁女人团3",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937602388.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "韩国 · 运动 真人秀",
+      "score": 0
+    },
+    {
+      "id": "douban:37816923",
+      "name": "披荆斩棘2026",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2934790170.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 音乐 真人秀",
+      "score": 6
+    },
+    {
+      "id": "douban:37814254",
+      "name": "一饭封神2",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2934300715.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 真人秀",
+      "score": 6.9
+    },
+    {
+      "id": "douban:38674674",
+      "name": "只是异性朋友",
+      "pic": "https://img2.doubanio.com/view/photo/m_ratio_poster/public/p2937207771.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "韩国 · 真人秀",
+      "score": 0
+    },
+    {
+      "id": "douban:37926820",
+      "name": "思想验证区域 第二季",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2935462419.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "韩国 · 冒险 真人秀",
+      "score": 8.2
+    },
+    {
+      "id": "douban:37937537",
+      "name": "喜剧之王单口季 第三季",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2933726754.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 喜剧 脱口秀",
+      "score": 6.3
+    },
+    {
+      "id": "douban:39020156",
+      "name": "UNSEEN通灵者之战",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937189422.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "泰国 · 真人秀",
+      "score": 0
+    },
+    {
+      "id": "douban:39025316",
+      "name": "交换生活的我们",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2937363944.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "韩国 · 纪录片 真人秀",
+      "score": 8.1
+    }
+  ],
+  [
+    {
+      "id": "douban:36283032",
+      "name": "蓝色星球 第三季",
+      "pic": "https://img2.doubanio.com/view/photo/m_ratio_poster/public/p2937188571.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "英国 · 纪录片",
+      "score": 9.5
+    },
+    {
+      "id": "douban:38646835",
+      "name": "生命奇观2",
+      "pic": "https://img2.doubanio.com/view/photo/m_ratio_poster/public/p2935626681.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 纪录片",
+      "score": 0
+    },
+    {
+      "id": "douban:38619356",
+      "name": "守护解放西·传承季",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2937496815.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 纪录片",
+      "score": 0
+    },
+    {
+      "id": "douban:36559386",
+      "name": "人生一串 第四季",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2937214976.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 纪录片",
+      "score": 0
+    },
+    {
+      "id": "douban:38456015",
+      "name": "人生七年10",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2936620387.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "英国 · 纪录片",
+      "score": 9.5
+    },
+    {
+      "id": "douban:37090664",
+      "name": "我的美食向导 第二季",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2936511613.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 纪录片",
+      "score": 0
+    },
+    {
+      "id": "douban:38992310",
+      "name": "广济沧海",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2936719150.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 纪录片",
+      "score": 0
+    },
+    {
+      "id": "douban:39051892",
+      "name": "请记得我",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937547333.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 纪录片",
+      "score": 0
+    },
+    {
+      "id": "douban:38445105",
+      "name": "中国救护2",
+      "pic": "https://img2.doubanio.com/view/photo/m_ratio_poster/public/p2935837471.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 纪录片",
+      "score": 0
+    },
+    {
+      "id": "douban:39003871",
+      "name": "看见豹之地·寻护者第二季",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2936882300.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 纪录片",
+      "score": 0
+    },
+    {
+      "id": "douban:37163614",
+      "name": "泰森",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2935920294.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 纪录片",
+      "score": 8.4
+    },
+    {
+      "id": "douban:38639602",
+      "name": "马修·派瑞：老友最后的传记",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2936681857.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 纪录片 传记",
+      "score": 7.8
+    },
+    {
+      "id": "douban:38553480",
+      "name": "若泽·穆里尼奥：特立之道",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2934488449.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 纪录片 传记",
+      "score": 8.3
+    },
+    {
+      "id": "douban:38542888",
+      "name": "进化 第一季",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2934130478.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "英国 · 纪录片",
+      "score": 8.4
+    },
+    {
+      "id": "douban:38613967",
+      "name": "牧师妻之死",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2935139056.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 纪录片 犯罪",
+      "score": 7.2
+    },
+    {
+      "id": "douban:37163615",
+      "name": "纳达尔",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2932016094.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 纪录片 运动",
+      "score": 9.2
+    },
+    {
+      "id": "douban:37459364",
+      "name": "一路前行 第三季",
+      "pic": "https://img9.doubanio.com/view/photo/m_ratio_poster/public/p2937080886.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "中国大陆 · 纪录片",
+      "score": 0
+    },
+    {
+      "id": "douban:38508636",
+      "name": "寻迹庞贝古城：与汤姆·希德勒斯顿同行",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2933468112.jpg",
+      "backdrop": "",
+      "year": "2026",
+      "type": "美国 · 剧情 纪录片 历史",
+      "score": 7.5
+    }
+  ],
+  [
+    {
+      "id": "douban:35235320",
+      "name": "两京十五日",
+      "pic": "https://img2.doubanio.com/view/photo/m_ratio_poster/public/p2937593221.jpg",
+      "backdrop": "https://img9.doubanio.com/view/photo/l/public/p2932821264.jpg",
+      "year": "2026",
+      "type": "中国大陆 · 剧情 古装",
+      "score": 6.6
+    },
+    {
+      "id": "douban:36449466",
+      "name": "此刻的生活",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937989359.jpg",
+      "backdrop": "https://img3.doubanio.com/view/photo/l/public/p2933520892.jpg",
+      "year": "2026",
+      "type": "中国大陆 · 剧情",
+      "score": 0
+    },
+    {
+      "id": "douban:37806882",
+      "name": "我的有罪之人",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2935797899.jpg",
+      "backdrop": "https://img3.doubanio.com/view/photo/l/public/p2937474543.jpg",
+      "year": "2026",
+      "type": "韩国 · 剧情 喜剧 爱情",
+      "score": 8.4
+    },
+    {
+      "id": "douban:37296243",
+      "name": "克里夫·布斯的惊险再冒险",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937172632.jpg",
+      "backdrop": "https://img3.doubanio.com/view/photo/l/public/p2937614318.jpg",
+      "year": "2026",
+      "type": "美国 · 剧情 喜剧 惊悚 犯罪",
+      "score": 7.7
+    },
+    {
+      "id": "douban:37813694",
+      "name": "愚者之夜",
+      "pic": "https://img3.doubanio.com/view/photo/m_ratio_poster/public/p2937815047.jpg",
+      "backdrop": "https://img9.doubanio.com/view/photo/l/public/p2937821144.jpg",
+      "year": "2026",
+      "type": "日本 · 剧情 科幻 动画",
+      "score": 7.5
+    }
+  ]
+]

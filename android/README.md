@@ -40,4 +40,7 @@ FreeType 在首次构建时下载，不需要手动编译或安装运行库。
 网络桥回归：`python tools/check_android_net.py`，使用本地 HTTP 服务检查 Referer、
 状态码、重定向、中文编码、超时和并发。加 `--live` 可进一步检查五个豆瓣目录返回片名。
 
-高级接入和功能边界见 [Android 接入](../docs/wiki/16-android.md)。
+渲染使用 NativeActivity + aino CPU 光栅化，封面由 BitmapFactory 解码。
+当前保留模糊、淡入与位移，避免页面及大背景的轻微缩放触发整屏图片重采样。
+ARM64 已补上 NEON 图片与整行像素混合，`debug.aino.profile=1` 可在启动时开启真机分段日志。
+共享渲染器的实测数据、复现方法与设备验证边界见 [性能报告](../docs/performance.md)。

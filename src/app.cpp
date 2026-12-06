@@ -14,6 +14,7 @@
 #include "json.h"
 #include "text.h"
 #include "version.h"
+#include "quality.h"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -369,6 +370,7 @@ struct PosterCache::State {
     std::unordered_set<std::string> pending;
     std::function<void()> waker;
     std::string directory;
+    PosterCache::Metrics metrics;
     State() {
         raw.limit = 96; raw.budget = 24*1024*1024; disk.limit = 4096; disk.budget = 64*1024*1024;
         disk.on_evict = [this](const std::string& key) { std::error_code ec; fs::remove(fs::u8path(directory+'/'+key), ec); };
@@ -406,14 +408,23 @@ struct PosterCache::State {
     void render(Pending p, Bytes bytes) {
         if (stopping) return;
         RawImage raw_image; std::shared_ptr<aino::Image> image;
-        if (bytes && decode_image(*bytes, p.w, raw_image) && raw_image.ok()) {
+        const auto decode_start = Clock::now();
+        const bool decoded = bytes && decode_image(*bytes, p.w, raw_image) && raw_image.ok();
+        const auto transform_start = Clock::now();
+        const uint64_t decoded_pixels = uint64_t(raw_image.w) * raw_image.h;
+        if (decoded) {
             resize_poster(raw_image, p.w, p.h); round_corners(raw_image, p.radius);
             image = std::make_shared<aino::Image>(); image->width = p.w; image->height = p.h;
             image->pixels = std::move(raw_image.rgba);
         }
+        const auto transform_end = Clock::now();
         std::function<void()> notify; bool invalid = false;
         { std::lock_guard<std::mutex> lk(mu);
           if (stopping || p.epoch != epoch) return;
+          ++metrics.completed;
+          metrics.decode_us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(transform_start-decode_start).count());
+          metrics.transform_us += uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(transform_end-transform_start).count());
+          metrics.decoded_pixels += decoded_pixels;
           auto* encoded = raw.get(p.url); if (bytes && !image && encoded && encoded->value == bytes) { raw.put(p.url, {nullptr}); invalid = true; }
           pending.erase(p.key); images.put(p.key, {image}); notify = waker; }
         if (invalid) {
@@ -457,11 +468,13 @@ std::shared_ptr<aino::Image> PosterCache::get(const std::string& url, int w, int
     const int rkey = radius_px < 0.f ? -1 : int(std::lround(radius_px * 2.f));
     std::string key = url + '#' + std::to_string(w) + 'x' + std::to_string(h) + '@' + std::to_string(rkey);
     std::lock_guard<std::mutex> lk(s.mu);
+    ++s.metrics.requests;
     if (auto* hit = s.images.get(key)) {
-        if (hit->value || Clock::now() - hit->time < std::chrono::seconds(45)) return hit->value;
+        if (hit->value || Clock::now() - hit->time < std::chrono::seconds(45)) { ++s.metrics.hits; return hit->value; }
         s.images.erase(key);
     }
     if (s.pending.size() >= 256 || !s.pending.insert(key).second) return {};
+    ++s.metrics.submitted;
     State::Pending p{url, key, w, h, radius_px, s.epoch};
     if (auto* hit = s.raw.get(url)) {
         if (hit->value || Clock::now() - hit->time < std::chrono::seconds(45)) {
@@ -477,9 +490,18 @@ void PosterCache::clear() { auto& s = *state_; std::lock_guard<std::mutex> lk(s.
     ++s.epoch; s.images.clear(); s.raw.clear(); s.pending.clear();
 }
 int PosterCache::count() const { std::lock_guard<std::mutex> lk(state_->mu); return int(state_->images.index.size()); }
+PosterCache::Metrics PosterCache::metrics() const {
+    std::lock_guard<std::mutex> lk(state_->mu);
+    auto result = state_->metrics;
+    result.pending = state_->pending.size();
+    // Count decoded buffers; compressed cache storage is tracked separately.
+    for (const auto& row : state_->images.order) if (row.second.value.value)
+        result.resident_bytes += row.second.value.value->pixels.size();
+    return result;
+}
 void PosterCache::set_waker(std::function<void()> w) { std::lock_guard<std::mutex> lk(state_->mu); state_->waker = std::move(w); }
 void PosterCache::set_limit(int n) { std::lock_guard<std::mutex> lk(state_->mu); state_->images.limit = size_t(std::max(1, n)); state_->images.trim(); }
-App::App() : pool_(std::make_unique<WorkerPool>(9, true)), saves_(std::make_unique<WorkerPool>(1)) {}
+App::App() : pool_(std::make_unique<WorkerPool>(9, true)), saves_(std::make_unique<WorkerPool>(1)), quality_pool_(std::make_unique<WorkerPool>(2)) {}
 App::~App() { shutdown(); }
 void App::shutdown() {
     std::call_once(shutdown_once_, [this] {
@@ -487,7 +509,7 @@ void App::shutdown() {
         platform_set_io_cancelled(true);
         { Lock lk(mu); waker = {}; ++detail_gen_; ++search_gen_; ++play_gen_; ++cloud_gen_; ++cloud_test_gen_; ++cloud_qr_gen_; ++kazumi_gen_; }
         { std::lock_guard<std::mutex> lk(proxy_mu_); proxy_.shutdown(); }
-        pool_->stop(); posters.shutdown(); pool_->shutdown(); saves_->shutdown(true);
+        pool_->stop(); quality_pool_->stop(); posters.shutdown(); quality_pool_->shutdown(); pool_->shutdown(); saves_->shutdown(true);
     });
 }
 void App::async(std::function<void()> job, bool priority) {
@@ -881,7 +903,7 @@ void App::kazumi_test(int idx) {
     }, true); wake();
 }
 void App::go(Page p) {
-    Lock lk(mu); if (p != page) { stack.push_back(page); page = p; if (p == Page::Search && keyword.empty()) search(""); }
+    Lock lk(mu); if (p != page) { if(page==Page::Detail)reset_quality();stack.push_back(page); page = p; if (p == Page::Search && keyword.empty()) search(""); }
     if (p == Page::Cloud && cloud_crumbs.empty() && !cloud_accounts.empty()) cloud_select(cloud_idx);
 }
 void App::back() {
@@ -890,7 +912,7 @@ void App::back() {
         const int idx = int(cloud_crumbs.size())-2; const auto crumb = cloud_crumbs[idx]; cloud_open_folder(crumb.id, crumb.name, idx); return;
     }
     page = stack.empty() ? Page::Home : stack.back(); if (!stack.empty()) stack.pop_back();
-    ++detail_gen_; finding = detail_loading = false;
+    ++detail_gen_; reset_quality(); finding = detail_loading = false;
 }
 Source* App::current_source() {
     sources.erase(std::remove_if(sources.begin(), sources.end(), [](const Source& s) { return is_adult_source(s.name, s.api); }), sources.end());
@@ -1042,12 +1064,15 @@ struct App::Match {
 };
 void App::match_sources(Vod seed, bool auto_play, bool from_find) {
     Lock lk(mu); if (seed.name.empty() || is_stopping()) return;
+    reset_quality();
     auto race = std::make_shared<Match>(seed); race->auto_play = auto_play; race->from_find = from_find;
     std::vector<Source> use;
-    for (const auto& s : sources) if (s.enabled && s.key != seed.src && use.size() < 9) use.push_back(s);
+    const bool anime=seed.src=="bangumi" || starts_with(seed.src,"kz:") || channel==3 || page==Page::Anime
+        || seed.type_name.find("动漫")!=std::string::npos || seed.type_name.find("动画")!=std::string::npos;
+    if(!anime)for (const auto& s : sources) if (s.enabled && s.key != seed.src && use.size() < 9) use.push_back(s);
     std::vector<KazumiRule> rules;
-    if (seed.src == "bangumi" || starts_with(seed.src, "kz:") || channel == 3)
-        for (const auto& r : kazumi_rules) if (r.enabled && "kz:"+r.key != seed.src) rules.push_back(r);
+    if (anime)
+        for (const auto& r : kazumi_rules) if (r.builtin && r.enabled && "kz:"+r.key != seed.src) rules.push_back(r);
     Page from = page == Page::Detail ? (stack.empty() ? Page::Home : stack.back()) : page;
     cur = std::move(seed); cur.id = identity(cur); cur.routes.clear(); cur_route = detail_route = 0;
     if (cur.douban_id.empty() && starts_with(cur.id, "douban:")) cur.douban_id = cur.id.substr(7);
@@ -1110,7 +1135,11 @@ void App::select_match(const std::shared_ptr<Match>& race, bool ready, bool time
         detail_loading = finding = false; finding_name.clear();
         if (ok) { full.src = race->best.src; full.id = race->best.id; merge_detail(full, cur, true); cur = std::move(full); }
         else play_note = "详情拉取失败，请重试或换源";
-        wake(); if (ok && race->auto_play && !cur.routes.empty()) play(0, 0);
+        if(ok && !cur.routes.empty()) {
+            if(starts_with(cur.src,"kz:")){if(race->auto_play)play(0,0);}
+            else refresh_quality(race->auto_play);
+        }
+        wake();
     };
     if (timer) async(fetch, true); else fetch();
 }
@@ -1118,16 +1147,18 @@ void App::find_and_open(const std::string& name, const std::string& year, const 
     Vod v; v.name = name; v.year = year; v.sub = alias; v.src = "chart"; match_sources(v, false, true);
 }
 void App::switch_detail_source() {
-    Lock lk(mu); if (detail_loading) { toast_now("影片线路正在加载"); return; } open_editorial(cur);
+    Lock lk(mu); if (detail_loading) { toast_now("影片线路正在加载"); return; } refresh_quality();
 }
 void App::open_detail(const Vod& v) {
     Lock lk(mu);
     if (is_stopping()) return;
     if (v.id.empty() || v.src == "douban" || v.src == "chart" || v.src == "bangumi") { open_editorial(v); return; }
+    if(!starts_with(v.src,"kz:") && (channel==3 || v.type_name.find("动漫")!=std::string::npos || v.type_name.find("动画")!=std::string::npos)) {open_editorial(v);return;}
     auto it = std::find_if(sources.begin(), sources.end(), [&](const Source& s) { return s.key == v.src; });
     auto kr = std::find_if(kazumi_rules.begin(), kazumi_rules.end(), [&](const KazumiRule& r) { return "kz:"+r.key == v.src; });
     const bool kz = starts_with(v.src, "kz:");
     if (kz ? kr == kazumi_rules.end() : it == sources.end()) { status = "片源或规则已移除"; toast_now(status); return; }
+    reset_quality();
     Source source = kz ? Source{} : *it; KazumiRule rule = kz ? *kr : KazumiRule{}; Vod seed = v; int gen = ++detail_gen_;
     Page from = page == Page::Detail ? (stack.empty() ? Page::Home : stack.back()) : page;
     cur = seed; cur.routes.clear(); stack = {from}; page = Page::Detail; cur_route = detail_route = 0; detail_loading = true; finding = false;
@@ -1136,9 +1167,100 @@ void App::open_detail(const Vod& v) {
         Vod full; bool ok = kz ? kazumi_detail(rule, seed.id, full) : api_detail(source, seed.id, full); Lock g(mu);
         if (is_stopping() || gen != detail_gen_) return;
         detail_loading = false;
-        if (ok) { full.src = seed.src; full.id = seed.id; merge_detail(full, cur, false); cur = std::move(full); } else status = "详情拉取失败："+seed.name;
+        if (ok) { full.src = seed.src; full.id = seed.id; merge_detail(full, cur, false); cur = std::move(full); if(!kz)refresh_quality(); } else status = "详情拉取失败："+seed.name;
         wake();
     }, true); wake();
+}
+struct App::QualityScan {
+    Vod seed;
+    int gen = 0, remaining = 0;
+    bool done = false, auto_play = false;
+    Clock::time_point deadline = Clock::now()+std::chrono::seconds(45);
+};
+void App::reset_quality() {
+    ++quality_gen_;source_options.clear();selected_option=-1;
+    quality_done=quality_total=0;quality_busy=quality_manual=quality_play_locked_=false;quality_note.clear();
+}
+void App::choose_quality() {
+    if(quality_manual || quality_play_locked_ || play_busy)return;
+    int best=-1;
+    for(size_t i=0;i<source_options.size();++i) if(source_options[i].quality.playable &&
+        (best<0 || quality_better(source_options[i].quality,source_options[size_t(best)].quality)))best=int(i);
+    if(best<0)return;
+    selected_option=best;
+    const auto& option=source_options[size_t(best)];
+    cur=option.vod;cur_route=detail_route=option.route;
+}
+void App::select_quality_source(int option) {
+    Lock lk(mu);if(is_stopping() || page!=Page::Detail || play_busy)return;
+    quality_play_locked_=false;
+    if(option<0){quality_manual=false;choose_quality();wake();return;}
+    if(option>=int(source_options.size()))return;
+    quality_manual=true;selected_option=option;
+    cur=source_options[size_t(option)].vod;cur_route=detail_route=source_options[size_t(option)].route;
+    play_note.clear();wake();
+}
+void App::finish_quality(const std::shared_ptr<QualityScan>& scan,bool timeout) {
+    Lock lk(mu);
+    if(is_stopping() || scan->gen!=quality_gen_ || scan->done)return;
+    if(!timeout){++quality_done;if(--scan->remaining>0){wake();return;}}
+    scan->done=true;quality_busy=false;choose_quality();
+    quality_note=timeout ? "本轮探测已到时限，可重新测速" : "探测完成 · 流畅优先，同等条件优选画质和速度";
+    if(selected_option<0)quality_note="尚无通过测速的源，可手动尝试或重新测速";
+    wake();
+    if(scan->auto_play && !quality_manual && !play_busy && selected_option>=0)play(detail_route,0);
+}
+void App::refresh_quality(bool auto_play) {
+    Lock lk(mu);if(is_stopping() || page!=Page::Detail || cur.routes.empty() || starts_with(cur.src,"kz:"))return;
+    reset_quality();quality_busy=true;
+    auto scan=std::make_shared<QualityScan>();scan->seed=cur;scan->gen=quality_gen_;scan->auto_play=auto_play;
+    struct Job {Source source;KazumiRule rule;bool own=false;};
+    std::vector<Job> jobs;
+    Job own;own.own=true;
+    for(const auto& s:sources)if(s.key==cur.src)own.source=s;
+    for(const auto& r:kazumi_rules)if("kz:"+r.key==cur.src)own.rule=r;
+    jobs.push_back(own);
+    for(int pass=0;pass<2;++pass)for(const auto& s:sources)
+        if(s.enabled && s.key!=cur.src && s.alive==(pass==0))jobs.push_back({s,{},false});
+    if(cur.src=="bangumi" || starts_with(cur.src,"kz:") || channel==3)
+        for(const auto& rule:kazumi_rules)if(rule.enabled && "kz:"+rule.key!=cur.src)jobs.push_back({{},rule,false});
+    scan->remaining=quality_total=int(jobs.size());
+    quality_note="后台探测中 · 每源最多 3 条线路，单线路采样最多 1MB";
+    pool_->at(scan->deadline,[this,scan]{finish_quality(scan,true);});
+    for(const auto& job:jobs)quality_pool_->post([this,scan,job]{
+        auto active=[&]{Lock g(mu);return !is_stopping() && scan->gen==quality_gen_ && !scan->done && page==Page::Detail && Clock::now()<scan->deadline;};
+        auto work=[&]{
+            if(!active())return;
+            Vod full=scan->seed;
+            if(!job.own){
+                const auto found=job.rule.key.empty()?api_search(job.source,full.name,1):kazumi_search(job.rule,full.name,6500);
+                Query query(full);int best=-1;Vod pick;
+                for(const auto& row:found.items){int score=query.score(row);if(score>=100 && score>best){best=score;pick=row;}}
+                if(best<0 || !active())return;
+                const bool ok=job.rule.key.empty()?api_detail(job.source,pick.id,full):kazumi_detail(job.rule,pick.id,full,6500);
+                if(!ok || !active())return;
+                full.src=pick.src;full.id=pick.id;merge_detail(full,scan->seed,true);
+            }
+            const std::string label=job.rule.key.empty()?(job.source.name.empty()?full.src:job.source.name):job.rule.name;
+            for(size_t route=0;route<std::min<size_t>(3,full.routes.size()) && active();++route){
+                if(full.routes[route].eps.empty())continue;
+                SourceOption option;option.vod=full;option.route=int(route);option.label=label;
+                option.episode=full.routes[route].eps[0].name;
+                const auto& url=full.routes[route].eps[0].url;
+                const auto started=Clock::now();
+                option.stream=job.rule.key.empty()?resolve_stream(url,"",4500,full.src):kazumi_resolve(job.rule,url,4500);
+                if(!active())return;
+                option.quality=measure_stream_quality(option.stream,3000);
+                option.quality.latency_ms=int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-started).count());
+                option.checked_at=timestamp();
+                Lock g(mu);if(!active())return;
+                source_options.push_back(std::move(option));choose_quality();wake();
+            }
+        };
+        try{work();}catch(...){ /* One broken source cannot strand the scan. */ }
+        finish_quality(scan);
+    });
+    wake();
 }
 struct App::PlayHit { Stream stream; Vod vod; std::string source_name, route, ep; };
 struct App::Playback {
@@ -1194,10 +1316,21 @@ void App::play(int route, int ep) {
     std::string wanted;
     if (!cur.routes.empty() && ep >= 0 && ep < int(cur.routes[route].eps.size())) wanted = cur.routes[route].eps[ep].name;
     auto cands = build_cands(cur, route, ep, wanted);
-    race->cache_key = cur.src+'|'+cur.id+'|'+wanted; cur_route = route; play_busy = true; play_note = status = "正在解析播放线路…";
+    const bool pinned=quality_manual;
+    const std::string route_name=cur.routes.empty()?std::string():cur.routes[size_t(route)].name;
+    if(pinned)cands.erase(std::remove_if(cands.begin(),cands.end(),[&](const Cand& c){return c.route!=route_name;}),cands.end());
+    quality_play_locked_=true;
+    race->cache_key = cur.src+'|'+cur.id+'|'+route_name+'|'+wanted; cur_route = route; play_busy = true; play_note = status = "正在解析播放线路…";
     pool_->at(race->deadline, [this, race] { finish_playback(race, {}); });
+    for(const auto& option:source_options)if(option.vod.src==cur.src && option.vod.id==cur.id && option.route==route
+        && option.episode==wanted && option.quality.playable && timestamp()-option.checked_at<120){
+        const auto ready=option;
+        async([this,race,ready]{if(!race->done)finish_playback(race,{ready.stream,ready.vod,ready.label,
+            ready.vod.routes[size_t(ready.route)].name,ready.episode});},true);
+        wake();return;
+    }
     auto cached = play_cache.find(race->cache_key);
-    if (cached != play_cache.end() && timestamp()-cached->second.ts < 1800) {
+    if (cached != play_cache.end() && timestamp()-cached->second.ts < 1800 && (!pinned || cached->second.src==cur.src)) {
         auto cp = cached->second;
         async([this, race, cp] {
             PlayHit hit; hit.stream = {cp.url, cp.raw_url, cp.referer, 1, cp.ads_removed, cp.ads_seconds, {}};
@@ -1227,7 +1360,7 @@ void App::play(int route, int ep) {
     Source home; std::vector<Source> alts;
     for (const auto& s : sources) if (s.key == cur.src) home = s;
     for (int pass = 0; pass < 2; ++pass) for (const auto& s : sources)
-        if (s.enabled && s.key != cur.src && s.alive == (pass == 0) && alts.size() < 6) alts.push_back(s);
+        if (!pinned && s.enabled && s.key != cur.src && s.alive == (pass == 0) && alts.size() < 6) alts.push_back(s);
     alts.insert(alts.begin(), home); race->remaining = int(alts.size());
     for (size_t index = 0; index < alts.size(); ++index) {
         Source s = alts[index];
