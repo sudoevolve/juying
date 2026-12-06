@@ -32,12 +32,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          cmake --build build --config Release --target jyrendercheck jyversioncheck jyfeedcheck jydoubancheck jyqualitycheck
+          cmake --build build --config Release --target jyrendercheck jyversioncheck jyfeedcheck jydoubancheck jyqualitycheck jyanimecheck
           ./build/Release/jyrendercheck.exe
           ./build/Release/jyversioncheck.exe
           ./build/Release/jyfeedcheck.exe
           ./build/Release/jydoubancheck.exe
           ./build/Release/jyqualitycheck.exe
+          ./build/Release/jyanimecheck.exe
 
       - name: 打安装器
         run: python tools/make_installer.py --exe build/Release/juying.exe --out dist
@@ -76,11 +77,12 @@ jobs:
 
       - name: 版本回归
         run: |
-          cmake --build build --target jyversioncheck jyfeedcheck jydoubancheck jyqualitycheck
+          cmake --build build --target jyversioncheck jyfeedcheck jydoubancheck jyqualitycheck jyanimecheck
           ./build/jyversioncheck
           ./build/jyfeedcheck
           ./build/jydoubancheck
           ./build/jyqualitycheck
+          ./build/jyanimecheck
 
       - name: 打 deb
         run: |
@@ -190,8 +192,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" dist/* \
-            --repo "${GITHUB_REPOSITORY}" \
-            --title "聚影 ${TAG#v}" \
-            --verify-tag \
-            --notes-file .github/release-notes.md
+          if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber --repo "${GITHUB_REPOSITORY}"
+            gh release edit "$TAG" --repo "${GITHUB_REPOSITORY}" \
+              --notes-file .github/release-notes.md
+          else
+            gh release create "$TAG" dist/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "聚影 ${TAG#v}" \
+              --verify-tag \
+              --notes-file .github/release-notes.md
+          fi

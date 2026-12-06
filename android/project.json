@@ -2,7 +2,7 @@
   "name": "聚影",
   "application_id": "dev.juying.app",
   "version_name": "0.2.5",
-  "version_code": 7,
+  "version_code": 8,
   "sources": [
     "src/main.cpp",
     "src/app.cpp",

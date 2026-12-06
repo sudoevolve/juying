@@ -189,6 +189,7 @@ private:
     void match_sources(Vod seed, bool auto_play, bool from_find);
     void select_match(const std::shared_ptr<Match>& race, bool ready, bool timer = false);
     void finish_playback(const std::shared_ptr<Playback>& race, PlayHit hit);
+    void play_fallback_sources(const std::shared_ptr<Playback>& race, int route, int ep, const std::string& wanted, bool pinned);
     void refresh_feeds(bool catalog, bool force);
     void apply_feeds(const std::shared_ptr<FeedBatch>& batch);
 };

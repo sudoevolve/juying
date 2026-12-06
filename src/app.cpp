@@ -1069,10 +1069,12 @@ void App::match_sources(Vod seed, bool auto_play, bool from_find) {
     std::vector<Source> use;
     const bool anime=seed.src=="bangumi" || starts_with(seed.src,"kz:") || channel==3 || page==Page::Anime
         || seed.type_name.find("动漫")!=std::string::npos || seed.type_name.find("动画")!=std::string::npos;
-    if(!anime)for (const auto& s : sources) if (s.enabled && s.key != seed.src && use.size() < 9) use.push_back(s);
+    // CMS sources remain available as fallbacks; Kazumi gets first refusal below.
+    if (anime) for (const auto& s : sources) if (s.enabled && s.key == seed.src) use.push_back(s);
+    for (const auto& s : sources) if (s.enabled && s.key != seed.src && use.size() < 9) use.push_back(s);
     std::vector<KazumiRule> rules;
     if (anime)
-        for (const auto& r : kazumi_rules) if (r.builtin && r.enabled && "kz:"+r.key != seed.src) rules.push_back(r);
+        for (const auto& r : kazumi_rules) if (r.enabled && (r.builtin || "kz:"+r.key == seed.src)) rules.push_back(r);
     Page from = page == Page::Detail ? (stack.empty() ? Page::Home : stack.back()) : page;
     cur = std::move(seed); cur.id = identity(cur); cur.routes.clear(); cur_route = detail_route = 0;
     if (cur.douban_id.empty() && starts_with(cur.id, "douban:")) cur.douban_id = cur.id.substr(7);
@@ -1103,13 +1105,23 @@ void App::match_sources(Vod seed, bool auto_play, bool from_find) {
     for (const auto& rule : rules) async([this, race, rule] {
         for (const auto& word : race->query.words) {
             { Lock g(mu); if (is_stopping() || race->selected || race->gen != detail_gen_ || Clock::now() >= race->deadline) return; }
-            auto result = kazumi_search(rule, word); bool found = false, exact = false;
-            { Lock g(mu); if (is_stopping() || race->selected || race->gen != detail_gen_) return;
-              for (const auto& v : result.items) {
-                  int score = race->query.score(v); if (score < 0) continue;
-                  found = true; exact |= score >= 100; if (score >= 100) score += 30;
-                  if (score > race->score) { race->score = score; race->best = v; race->rule = rule; }
-              } }
+            VodPage result;
+            if ("kz:"+rule.key == race->seed.src && !race->seed.id.empty()) result.items.push_back(race->seed);
+            else result = kazumi_search(rule, word, 4500);
+            bool found = false, exact = false;
+            // A search hit is not enough: broken/empty detail pages must not
+            // suppress a working CMS result or the other built-in anime rule.
+            for (const auto& v : result.items) {
+                int score = race->query.score(v); if (score < 0) continue;
+                { Lock g(mu); if (is_stopping() || race->selected || race->gen != detail_gen_ || Clock::now() >= race->deadline) return; }
+                Vod full;
+                if (!kazumi_detail(rule, v.id, full, 4500) || full.ep_count() == 0) continue;
+                full.src = v.src; full.id = v.id;
+                found = true; exact |= score >= 100; if (score >= 100) score += 30;
+                Lock g(mu); if (is_stopping() || race->selected || race->gen != detail_gen_) return;
+                if (score > race->score) { race->score = score; race->best = std::move(full); race->rule = rule; }
+                if (exact) break;
+            }
             if (exact) { select_match(race, true); return; }
             if (found) break;
         }
@@ -1121,7 +1133,7 @@ void App::match_sources(Vod seed, bool auto_play, bool from_find) {
 }
 void App::select_match(const std::shared_ptr<Match>& race, bool ready, bool timer) {
     { Lock lk(mu); if (!ready || is_stopping() || race->selected || race->gen != detail_gen_) return;
-      if (timer && race->kazumi_remaining && race->score < 130 && Clock::now() < race->deadline) return;
+      if (race->kazumi_remaining && race->score < 130 && Clock::now() < race->deadline) return;
       race->selected = true;
       if (race->score < 0) {
           detail_loading = finding = false; finding_name.clear(); play_note = "暂未匹配到可播线路";
@@ -1130,7 +1142,8 @@ void App::select_match(const std::shared_ptr<Match>& race, bool ready, bool time
       } }
     auto fetch = [this, race] {
         { Lock g(mu); if (is_stopping() || race->gen != detail_gen_) return; }
-        Vod full; bool ok = race->rule.key.empty() ? api_detail(race->source, race->best.id, full) : kazumi_detail(race->rule, race->best.id, full);
+        Vod full = race->best;
+        bool ok = full.ep_count() > 0 || (race->rule.key.empty() ? api_detail(race->source, race->best.id, full) : kazumi_detail(race->rule, race->best.id, full));
         Lock g(mu); if (is_stopping() || race->gen != detail_gen_) return;
         detail_loading = finding = false; finding_name.clear();
         if (ok) { full.src = race->best.src; full.id = race->best.id; merge_detail(full, cur, true); cur = std::move(full); }
@@ -1153,7 +1166,7 @@ void App::open_detail(const Vod& v) {
     Lock lk(mu);
     if (is_stopping()) return;
     if (v.id.empty() || v.src == "douban" || v.src == "chart" || v.src == "bangumi") { open_editorial(v); return; }
-    if(!starts_with(v.src,"kz:") && (channel==3 || v.type_name.find("动漫")!=std::string::npos || v.type_name.find("动画")!=std::string::npos)) {open_editorial(v);return;}
+    if(starts_with(v.src,"kz:") || channel==3 || page==Page::Anime || v.type_name.find("动漫")!=std::string::npos || v.type_name.find("动画")!=std::string::npos) {open_editorial(v);return;}
     auto it = std::find_if(sources.begin(), sources.end(), [&](const Source& s) { return s.key == v.src; });
     auto kr = std::find_if(kazumi_rules.begin(), kazumi_rules.end(), [&](const KazumiRule& r) { return "kz:"+r.key == v.src; });
     const bool kz = starts_with(v.src, "kz:");
@@ -1340,41 +1353,68 @@ void App::play(int route, int ep) {
     }
     if (starts_with(cur.src, "kz:")) {
         const auto it = std::find_if(kazumi_rules.begin(), kazumi_rules.end(), [&](const KazumiRule& r) { return "kz:"+r.key == cur.src; });
-        if (it == kazumi_rules.end()) { play_busy = false; race->done = true; play_note = "番剧规则已移除"; toast_now(play_note); wake(); return; }
-        const auto rule = *it;
-        async([this, race, rule, cands, ep, wanted]() mutable {
-            Vod full = race->seed;
-            if (cands.empty() && kazumi_detail(rule, full.id, full)) cands = build_cands(full, 0, ep, wanted);
-            for (const auto& candidate : cands) {
-                if (is_stopping() || race->done || Clock::now() >= race->deadline) return;
-                const int remaining = int(std::chrono::duration_cast<std::chrono::milliseconds>(race->deadline-Clock::now()).count());
-                auto stream = kazumi_resolve(rule, candidate.url, std::max(1, std::min(9000, remaining)));
-                if (stream.ok()) {
-                    stream.raw_url = candidate.url; full.src = race->seed.src; full.id = race->seed.id;
-                    finish_playback(race, {stream, full, rule.name, candidate.route, candidate.ep}); return;
+        std::vector<KazumiRule> rules;
+        if (it != kazumi_rules.end() && it->enabled) rules.push_back(*it);
+        for (const auto& rule : kazumi_rules)
+            if (rule.builtin && rule.enabled && "kz:"+rule.key != cur.src) rules.push_back(rule);
+        async([this, race, rules, cands, ep, wanted]() mutable {
+            // Reserve half of the playback deadline for CMS fallbacks.
+            const auto preferred_deadline = std::min(race->deadline, Clock::now()+std::chrono::seconds(15));
+            auto active = [&] { return !is_stopping() && !race->done && Clock::now() < preferred_deadline; };
+            auto budget = [&] { return std::max(1, std::min(3000, int(std::chrono::duration_cast<std::chrono::milliseconds>(preferred_deadline-Clock::now()).count()))); };
+            for (const auto& rule : rules) {
+                if (!active()) break;
+                Vod full = race->seed; auto own = cands;
+                if ("kz:"+rule.key != race->seed.src) {
+                    auto result = kazumi_search(rule, full.name, budget()); Query q(full); int score = -1; Vod pick;
+                    for (const auto& v : result.items) { int rank = q.score(v); if (rank > score) { score = rank; pick = v; } }
+                    if (score < 0 || !active() || !kazumi_detail(rule, pick.id, full, budget())) continue;
+                    full.src = "kz:"+rule.key; full.id = pick.id; own = build_cands(full, 0, ep, wanted);
+                } else if (own.empty() && active() && kazumi_detail(rule, full.id, full, budget())) {
+                    full.src = race->seed.src; full.id = race->seed.id; own = build_cands(full, 0, ep, wanted);
+                }
+                for (size_t i = 0; i < std::min<size_t>(2, own.size()) && active(); ++i) {
+                    auto stream = kazumi_resolve(rule, own[i].url, budget());
+                    if (stream.ok() && active()) {
+                        stream.raw_url = own[i].url;
+                        finish_playback(race, {stream, full, rule.name, own[i].route, own[i].ep}); return;
+                    }
                 }
             }
-            finish_playback(race, {});
+            if (!is_stopping() && !race->done) play_fallback_sources(race, 0, ep, wanted, false);
         }, true); wake(); return;
     }
+    play_fallback_sources(race, route, ep, wanted, pinned);
+    wake();
+}
+void App::play_fallback_sources(const std::shared_ptr<Playback>& race, int route, int ep, const std::string& wanted, bool pinned) {
+    Lock lk(mu); if (is_stopping() || race->done || race->gen != play_gen_) return;
+    auto cands = build_cands(race->seed, route, ep, wanted);
+    route = std::clamp(route, 0, std::max(0, int(race->seed.routes.size())-1));
+    const std::string route_name = race->seed.routes.empty() ? std::string() : race->seed.routes[size_t(route)].name;
+    if (pinned) cands.erase(std::remove_if(cands.begin(), cands.end(), [&](const Cand& c) { return c.route != route_name; }), cands.end());
     Source home; std::vector<Source> alts;
-    for (const auto& s : sources) if (s.key == cur.src) home = s;
+    for (const auto& s : sources) if (s.key == race->seed.src) home = s;
     for (int pass = 0; pass < 2; ++pass) for (const auto& s : sources)
-        if (!pinned && s.enabled && s.key != cur.src && s.alive == (pass == 0) && alts.size() < 6) alts.push_back(s);
-    alts.insert(alts.begin(), home); race->remaining = int(alts.size());
+        if (!pinned && s.enabled && s.key != race->seed.src && s.alive == (pass == 0) && alts.size() < 6) alts.push_back(s);
+    if (!home.key.empty()) alts.insert(alts.begin(), home);
+    race->remaining = int(alts.size());
+    if (alts.empty()) { async([this,race]{finish_playback(race,{});},true); return; }
+    if (starts_with(race->seed.src,"kz:")) play_note = status = "番剧源不可用，正在尝试其他片源…";
     for (size_t index = 0; index < alts.size(); ++index) {
         Source s = alts[index];
         auto work = [this, race, s, index, cands, wanted, ep] {
             auto active = [&] { return !is_stopping() && !race->done && Clock::now() < race->deadline; };
             if (!active()) return;
             Vod full = race->seed; auto own = cands;
-            if (index) {
+            const bool own_source = s.key == race->seed.src;
+            if (!own_source) {
                 auto p = api_search(s, full.name, 1); Query q(full); int score = -1; Vod pick;
                 for (const auto& v : p.items) { int rank = q.score(v); if (rank > score) { score = rank; pick = v; } }
                 own.clear();
                 if (score >= 0 && active() && api_detail(s, pick.id, full)) { full.src = s.key; full.id = pick.id; own = build_cands(full, 0, ep, wanted); }
             } else if (own.empty() && active() && api_detail(s, full.id, full)) own = build_cands(full, 0, ep, wanted);
-            for (size_t i = 0; i < std::min<size_t>(index ? 3 : 6, own.size()) && active(); ++i) {
+            for (size_t i = 0; i < std::min<size_t>(own_source ? 6 : 3, own.size()) && active(); ++i) {
                 int remaining = int(std::chrono::duration_cast<std::chrono::milliseconds>(race->deadline-Clock::now()).count());
                 Stream stream = resolve_stream(own[i].url, "", std::max(1, std::min(9000, remaining)), s.key);
                 if (stream.ok() && active()) {
