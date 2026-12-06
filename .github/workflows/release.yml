@@ -28,7 +28,10 @@ jobs:
         run: cmake --build build --config Release
 
       - name: 渲染与版本回归
+        shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           cmake --build build --config Release --target jyrendercheck jyversioncheck jyfeedcheck jydoubancheck
           ./build/Release/jyrendercheck.exe
           ./build/Release/jyversioncheck.exe

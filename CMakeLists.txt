@@ -17,6 +17,11 @@ set(JY_CORE
     src/feed.cpp
     src/douban.cpp
     src/stream.cpp
+    src/net_common.cpp
+    src/proxy.cpp
+    src/cloud.cpp
+    src/cloud_auth.cpp
+    src/kazumi.cpp
 )
 
 if(WIN32)
@@ -34,8 +39,14 @@ if(MSVC)
     # WIN32 子系统默认要 WinMain；这里仍用标准 main()，显式指定入口
     target_link_options(juying PRIVATE /ENTRY:mainCRTStartup)
     target_link_libraries(juying PRIVATE
-        user32 gdi32 ole32 oleaut32 windowscodecs winhttp shell32 advapi32 uuid dwmapi
+        user32 gdi32 ole32 oleaut32 windowscodecs winhttp shell32 advapi32 uuid dwmapi ws2_32
     )
+elseif(WIN32)
+    target_sources(juying PRIVATE res/app.rc)
+    target_compile_options(juying PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
+    target_link_options(juying PRIVATE -static -static-libgcc -static-libstdc++)
+    target_link_libraries(juying PRIVATE
+        user32 gdi32 ole32 oleaut32 windowscodecs winhttp shell32 advapi32 uuid dwmapi ws2_32)
 else()
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(X11 REQUIRED x11)
@@ -43,7 +54,7 @@ else()
     pkg_check_modules(CURL REQUIRED libcurl)
     pkg_check_modules(PNG REQUIRED libpng)
     pkg_check_modules(JPEG REQUIRED libjpeg)
-    target_compile_options(juying PRIVATE -O2 -Wall -Wno-unused-parameter)
+    target_compile_options(juying PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
     target_include_directories(juying PRIVATE
         ${X11_INCLUDE_DIRS} ${FREETYPE_INCLUDE_DIRS} ${CURL_INCLUDE_DIRS}
         ${PNG_INCLUDE_DIRS} ${JPEG_INCLUDE_DIRS}
@@ -94,10 +105,13 @@ add_executable(jyprobe
     src/stream.cpp
     src/douban.cpp
     src/net_win.cpp
+    src/net_common.cpp
 )
 target_include_directories(jyprobe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src)
 if(MSVC)
     target_compile_options(jyprobe PRIVATE /utf-8 /EHsc /W3)
+elseif(WIN32)
+    target_link_options(jyprobe PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
-target_link_libraries(jyprobe PRIVATE user32 gdi32 ole32 oleaut32 windowscodecs winhttp shell32 dwmapi)
+target_link_libraries(jyprobe PRIVATE user32 gdi32 ole32 oleaut32 windowscodecs winhttp shell32 advapi32 uuid dwmapi)
 endif()

@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -61,28 +62,46 @@ def main() -> int:
             f'2 RCDATA "{exe.as_posix()}"\n',
             encoding="utf-8-sig",
         )
-        res = tmpdir / "setup.res"
-        run(["rc", "/nologo", "/fo", str(res), str(rc_file)], tmpdir)
-
         source = ROOT / "tools" / "setup.cpp"
-        obj = tmpdir / "setup.obj"
-        run(
-            [
-                "cl", "/nologo", "/MT", "/O2", "/EHsc", "/utf-8", "/W3",
-                "/DUNICODE", "/D_UNICODE",
-                f"/I{ROOT / 'src'}",
-                "/c", str(source), f"/Fo{obj}",
-            ],
-            tmpdir,
-        )
-        run(
-            [
-                "link", "/nologo", f"/OUT:{out}", "/SUBSYSTEM:WINDOWS",
-                str(obj), str(res),
-                "user32.lib", "shell32.lib", "ole32.lib", "advapi32.lib", "uuid.lib",
-            ],
-            tmpdir,
-        )
+        if shutil.which("cl") and shutil.which("rc"):
+            res = tmpdir / "setup.res"
+            run(["rc", "/nologo", "/fo", str(res), str(rc_file)], tmpdir)
+            obj = tmpdir / "setup.obj"
+            run(
+                [
+                    "cl", "/nologo", "/MT", "/O2", "/EHsc", "/utf-8", "/W3",
+                    "/DUNICODE", "/D_UNICODE",
+                    f"/I{ROOT / 'src'}",
+                    "/c", str(source), f"/Fo{obj}",
+                ],
+                tmpdir,
+            )
+            run(
+                [
+                    "link", "/nologo", f"/OUT:{out}", "/SUBSYSTEM:WINDOWS",
+                    str(obj), str(res),
+                    "user32.lib", "shell32.lib", "ole32.lib", "advapi32.lib", "uuid.lib",
+                ],
+                tmpdir,
+            )
+        elif shutil.which("g++") and shutil.which("windres"):
+            res_obj = tmpdir / "setup_res.o"
+            run(["windres", "-c", "65001", str(rc_file), "-O", "coff", "-o", str(res_obj)], tmpdir)
+            run(
+                [
+                    "g++", "-std=c++17", "-O2", "-municode", "-mwindows",
+                    "-DUNICODE", "-D_UNICODE",
+                    f"-I{ROOT / 'src'}",
+                    str(source), str(res_obj),
+                    "-static", "-static-libgcc", "-static-libstdc++",
+                    "-o", str(out),
+                    "-luser32", "-lshell32", "-lole32", "-ladvapi32", "-luuid",
+                ],
+                tmpdir,
+            )
+        else:
+            print("[installer] 需要 MSVC (cl/rc) 或 MinGW (g++/windres)", file=sys.stderr)
+            return 1
 
     print(f"[installer] {out} ({out.stat().st_size // 1024} KB)", flush=True)
     return 0
