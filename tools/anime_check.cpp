@@ -64,8 +64,10 @@ bool decode_image(const std::vector<uint8_t>&,int,RawImage&){return false;}
 std::string data_dir(){return directory;}
 std::string launch_player(const std::string&,const std::string&,const std::string&,const std::string&){return "fixture player";}
 std::string detect_player_label(const std::string&){return "fixture player";}
+#ifdef _WIN32
 bool set_clipboard(const std::string&){return true;}
 std::string get_clipboard(){return {};}
+#endif
 bool open_external(const std::string&){return false;}
 }
 int main() {
