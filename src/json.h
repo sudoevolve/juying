@@ -10,7 +10,7 @@
 
 namespace jy {
 struct JVal {
-    enum class T { Null, Bool, Num, Str, Arr, Obj };
+    enum class T { Null, Boolean, Num, Str, Arr, Obj };
     T t = T::Null;
     bool b = false;
     double num = 0.0;
@@ -41,7 +41,7 @@ struct JVal {
         if (!v) return def;
         if (v->t == T::Str || (v->t == T::Num && !v->str.empty())) return v->str;
         if (v->t == T::Num) return num_to_str(v->num);
-        return v->t == T::Bool ? (v->b ? "1" : "0") : def;
+        return v->t == T::Boolean ? (v->b ? "1" : "0") : def;
     }
     double n(const char* key, double def = 0.0) const {
         const JVal* v = find(key);
@@ -203,7 +203,7 @@ struct Parser {
             const size_t n = std::strlen(literal);
             if (size_t(e - p) < n || std::memcmp(p, literal, n)) continue;
             p += n;
-            v.t = literal[0] == 'n' ? JVal::T::Null : JVal::T::Bool;
+            v.t = literal[0] == 'n' ? JVal::T::Null : JVal::T::Boolean;
             v.b = literal[0] == 't';
             return true;
         }

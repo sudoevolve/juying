@@ -14,7 +14,7 @@ const JVal& field(const JVal& j, const char* key) {
 std::string scalar(const JVal& j) {
     if (j.t == JVal::T::Str) return j.str;
     if (j.t == JVal::T::Num) return JVal::num_to_str(j.num);
-    return j.t == JVal::T::Bool ? (j.b ? "true" : "false") : "";
+    return j.t == JVal::T::Boolean ? (j.b ? "true" : "false") : "";
 }
 size_t number(const std::string& s, int base = 10) {
     size_t n = 0; auto r = std::from_chars(s.data(), s.data() + s.size(), n, base);

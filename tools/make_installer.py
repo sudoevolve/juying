@@ -69,7 +69,7 @@ def main() -> int:
             obj = tmpdir / "setup.obj"
             run(
                 [
-                    "cl", "/nologo", "/MT", "/O2", "/EHsc", "/utf-8", "/W3",
+                    "cl", "/nologo", "/MT", "/O2", "/EHsc", "/utf-8", "/W3", "/std:c++17",
                     "/DUNICODE", "/D_UNICODE",
                     f"/I{ROOT / 'src'}",
                     "/c", str(source), f"/Fo{obj}",

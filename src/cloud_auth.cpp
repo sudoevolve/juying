@@ -573,7 +573,7 @@ QrPollState cloud_qr_poll(CloudQrSession& s, CloudAccount& out_account, std::str
         if (!json_parse_strict(s.aux4, config) || !member(config, "data").is_obj()) { note = "天翼登录会话无效，请刷新二维码"; return QrPollState::Error; }
         const auto& conf = member(config, "data");
         const auto& oauth = member(conf, "isOauth2");
-        const auto oauth_value = oauth.t == JVal::T::Bool ? (oauth.b ? "true" : "false") : conf.s("isOauth2");
+        const auto oauth_value = oauth.t == JVal::T::Boolean ? (oauth.b ? "true" : "false") : conf.s("isOauth2");
         // The official frontend percent-encodes returnUrl BEFORE form encoding.
         const auto body = form_fields({{"appId", conf.s("appKey")}, {"encryuuid", s.aux3}, {"uuid", s.token}, {"returnUrl", url_encode(conf.s("returnUrl"))},
             {"clientType", "1"}, {"timeStamp", std::to_string(epoch_ms())}, {"cb_SaveName", "0"}, {"isOauth2", oauth_value},

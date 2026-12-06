@@ -1,5 +1,10 @@
 // Offline stream-quality integration: production parser/resolver/probe, fake HTTP.
 #include "quality.h"
+// Xlib defines Bool as a macro; JSON values must remain usable after aino's
+// Linux implementation has included Xlib in the same translation unit.
+#define Bool int
+#include "json.h"
+#undef Bool
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -39,6 +44,7 @@ int http_stream(const HttpReq& req,const std::function<bool(const Resp&)>& heade
 }
 }
 int main(){
+    jy::JVal json;require(jy::json_parse("{\"enabled\":true}",json)&&json.find("enabled")->t==jy::JVal::T::Boolean,"JSON boolean enum is compatible with Xlib macros");
     set_ad_filter_enabled(false);
     playlists["https://fixture.test/master.m3u8"]="#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360\nlow/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nhigh/index.m3u8\n";
     playlists["https://fixture.test/high/index.m3u8"]="#EXTM3U\n#EXTINF:2,\nfirst.ts\n#EXTINF:3,\nsecond.ts\n#EXT-X-ENDLIST\n";
