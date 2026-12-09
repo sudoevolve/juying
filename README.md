@@ -1,6 +1,9 @@
 # 聚影
 
 基于 [aino](https://github.com/sudoevolve/aino) 的 C++17 影视聚合客户端，支持 Windows、Linux 和 Android。
+当前内置 aino `0.5.6-android.1`，来自上游 `Android` 分支的
+[`1c8fd790163a3178228feecd0f2184cc9c653bf8`](https://github.com/sudoevolve/aino/commit/1c8fd790163a3178228feecd0f2184cc9c653bf8)。
+保留聚影的渲染诊断、SIMDe 校验开关和 Android 图片路径计数；输入法 Java 桥与该提交同步。
 三个平台共用 `src/` 中的业务与界面代码；宽屏使用顶部导航和多列内容，
 小于 760 逻辑像素时使用底部导航与三列／四列网格。
 

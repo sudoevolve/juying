@@ -102,7 +102,7 @@ target_compile_definitions(main PRIVATE
 # aino 需要：libandroid（ANativeWindow / AFontMatcher / AConfiguration）、liblog
 find_library(ANDROID_LIB android)
 find_library(LOG_LIB log)
-target_link_libraries(main PRIVATE ${ANDROID_LIB} ${LOG_LIB})
+target_link_libraries(main PRIVATE ${ANDROID_LIB} ${LOG_LIB} ${CMAKE_DL_LIBS})
 
 # Release 下去符号减体积
 target_link_options(main PRIVATE -Os -s)
@@ -112,4 +112,4 @@ add_executable(jytouchcheck EXCLUDE_FROM_ALL ${AINO_ROOT}/tools/android_touch_ch
 target_include_directories(jytouchcheck PRIVATE ${AINO_ROOT} ${FT_SOURCE_DIR}/include)
 target_compile_options(jytouchcheck PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(jytouchcheck PRIVATE -Wl,--gc-sections)
-target_link_libraries(jytouchcheck PRIVATE ${ANDROID_LIB} ${LOG_LIB})
+target_link_libraries(jytouchcheck PRIVATE ${ANDROID_LIB} ${LOG_LIB} ${CMAKE_DL_LIBS})
