@@ -120,7 +120,7 @@ cmake --build build
 ./build/juying
 ```
 
-打包：`bash packaging/linux/make_deb.sh 0.2.5 build/juying dist`，需要 `dpkg-deb`。
+打包：`bash packaging/linux/make_deb.sh 0.2.6 build/juying dist`，需要 `dpkg-deb`。
 
 ### Android（arm64）
 
