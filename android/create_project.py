@@ -69,6 +69,10 @@ android/app/AndroidManifest.xml 可扩展权限，app/res 可替换图标。
 
 首次编译自动下载并静态链接 FreeType；离线时可将 AINO_FREETYPE_DIR 环境变量
 设为已解压的 FreeType 源码目录。项目可独立移动，不依赖原 aino 仓库。
+
+分发 APK 时请在随附文档中保留 FreeType 致谢。
+
+This software is based in part on the work of the FreeType Team (https://freetype.org/).
 """, encoding="utf-8")
     print(f"已创建：{destination}\n编辑 main.cpp 后执行：python android/build_apk.py --launch")
 
